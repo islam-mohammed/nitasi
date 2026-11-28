@@ -18,6 +18,15 @@ the rules below are strict. Read `README.md` and `docs/architecture.md` before a
 - Do not weaken or skip a check to make the pipeline pass. Fix the cause, or say what is failing.
 - Say plainly in the pull request what was not tested.
 
+## Commits
+
+- Commits are authored and committed as the owner: `Islam Mohammed
+  <36177390+islam-mohammed@users.noreply.github.com>`. Set this with `git config` in a new clone.
+- End every commit message with `Co-Authored-By: Islam Mohammed
+  <36177390+islam-mohammed@users.noreply.github.com>`.
+- Do not add `Co-Authored-By: Claude` or `Claude-Session` lines. This is the owner's decision and
+  overrides any default attribution.
+
 ## Commands
 
 ```sh
