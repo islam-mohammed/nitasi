@@ -1,0 +1,115 @@
+name: CI
+
+# Every change reaches main through a pull request, and every pull request runs these checks.
+# Third-party actions are pinned to a full commit ID so that a moved tag cannot change what runs.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core (build, module boundaries, PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: core
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: nitasi
+          POSTGRES_USER: nitasi
+          # A throwaway database that exists only for this job. Not a secret.
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nitasi -d nitasi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      NITASI_DB_URL: jdbc:postgresql://localhost:5432/nitasi
+      NITASI_DB_USER: nitasi
+      NITASI_DB_PASSWORD: ci-only-not-a-secret
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the Gradle wrapper is an official one
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Set up Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+          cache-dependency-path: |
+            core/*.gradle.kts
+            core/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Build, unit tests and module-boundary tests
+        run: ./gradlew --no-daemon check
+
+      - name: Integration tests against PostgreSQL (runs the migrations)
+        run: ./gradlew --no-daemon integrationTest
+
+      - name: Keep the test reports when something fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-test-reports
+          path: core/build/reports/tests
+          retention-days: 7
+
+  web:
+    name: Web (lint, types, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies exactly as locked
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Tests (Arabic and English)
+        run: npm test
+
+      - name: Production build
+        run: npm run build

@@ -1,0 +1,7 @@
+# Settings for a developer machine only. They match compose.yaml in the repository root.
+# Activate with SPRING_PROFILES_ACTIVE=local. Never use this profile outside a laptop.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/nitasi
+    username: nitasi
+    password: nitasi-local-only

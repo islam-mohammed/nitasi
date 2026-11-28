@@ -1,0 +1,50 @@
+/*
+ * Layout uses logical properties only (inline-start, inline-end, block-start…),
+ * never left or right. The same rules then serve Arabic and English.
+ */
+
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, 'Segoe UI', Tahoma, sans-serif;
+  line-height: 1.6;
+}
+
+body {
+  margin: 0;
+}
+
+.shell {
+  max-inline-size: 48rem;
+  margin-inline: auto;
+  padding-block: 3rem;
+  padding-inline: 1.5rem;
+}
+
+.shell__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.shell__name {
+  margin: 0;
+  font-size: 2.25rem;
+}
+
+.shell__language {
+  font: inherit;
+  padding-block: 0.4rem;
+  padding-inline: 0.9rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.shell__tagline {
+  margin-block: 0.5rem 1.5rem;
+  font-size: 1.125rem;
+  opacity: 0.8;
+}
