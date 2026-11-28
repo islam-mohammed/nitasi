@@ -21,3 +21,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # The dev container's features (Java, Node, GitHub CLI, Docker).
+  - package-ecosystem: devcontainers
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The local service images in compose.yaml and .devcontainer/compose.yaml.
+  - package-ecosystem: docker-compose
+    directories: ["/", "/.devcontainer"]
+    schedule:
+      interval: weekly
