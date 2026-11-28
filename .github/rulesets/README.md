@@ -8,10 +8,16 @@ without an administrator's access to the repository settings.
 themselves live in the repository settings. After changing a file here, apply it (below) and say in
 the pull request that you have.
 
-| File | Applies to | GitHub ruleset |
-| --- | --- | --- |
-| `main.json` | the default branch | `Protect main` |
-| `release-tags.json` | tags matching `v*` | `Protect release tags` |
+| File | Applies to | GitHub ruleset | Id |
+| --- | --- | --- | --- |
+| `main.json` | the default branch | `Protect main` | 28302759 |
+| `release-tags.json` | tags matching `v*` | `Protect release tags` | 28313311 |
+
+Both are applied and active. The ids are what the apply commands below need.
+
+On a **tag** ruleset the `update` rule takes no parameters.
+`update_allows_fetch_and_merge` is documented for branches, and GitHub drops it from a tag
+ruleset, so the file does not carry it.
 
 ## What `main.json` enforces
 
