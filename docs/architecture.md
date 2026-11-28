@@ -37,6 +37,14 @@ This page is the short version for anyone working in the code.
 3. Patient text goes only to models that run inside the Kingdom or that we host ourselves.
 4. Nothing reaches production without two human approvals: the merge, then the release.
 
-## Decisions still open
+## Hosting
 
-The hosting provider is not yet chosen. Nothing in this repository may depend on one cloud provider.
+Oracle Cloud, chosen by the owner on 28 November 2026 because it is the cheaper option: about
+$750 a month for the pilot on list prices, against about $1,950 on Google Cloud.
+
+- **Primary site:** Oracle Cloud, Riyadh. **Secondary site:** Oracle Cloud, Jeddah.
+- **Backups:** encrypted copies with a second provider inside the Kingdom.
+- **Exit:** the core uses only portable services (Kubernetes, PostgreSQL, S3-compatible storage,
+  a Kafka-protocol event log), so moving to another provider is estimated at one to three weeks.
+  Infrastructure code may name Oracle; application code may not.
+- **Accepted risk:** Oracle also sells a competing hospital system.
