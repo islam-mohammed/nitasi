@@ -41,9 +41,13 @@ cd web
 npm ci
 npm run lint && npm run typecheck && npm test && npm run build
 
-# Local PostgreSQL
-docker compose up -d
+# Local services (PostgreSQL, Kafka, Keycloak, Temporal, S3 storage)
+docker compose up -d --wait
 ```
+
+The dev container (`.devcontainer/`) gives every developer the same tools on any operating
+system; see `docs/local-development.md`. Inside it, services are reached by name
+(`postgres`, `kafka`, ...), not `localhost`.
 
 ## Core conventions
 

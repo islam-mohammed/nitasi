@@ -37,11 +37,26 @@ to its module. A test fails the build when this rule is broken.
 
 ## Running it on your machine
 
+### The easy way: the dev container (any operating system)
+
+You need only **Docker** and **VS Code** with the Dev Containers extension (or a JetBrains IDE).
+
+1. In VS Code, run **Dev Containers: Clone Repository in Container Volume** and give it
+   `https://github.com/islam-mohammed/nitasi`. On Windows and macOS this is much faster than
+   opening a folder from your own disk.
+2. Wait for the first build (several minutes; later starts take seconds). It installs Java 25,
+   Node 24, Git and the GitHub CLI, and starts every local service.
+3. In the container's terminal, run the core and the web app as in steps 2 and 3 below.
+
+The same setup works in GitHub Codespaces, in a browser.
+
+### Without the dev container
+
 You need Java 25, Node.js 24 and Docker.
 
 ```sh
-# 1. Start a local PostgreSQL
-docker compose up -d
+# 1. Start the local services (PostgreSQL, Kafka, Keycloak, Temporal, file storage)
+docker compose up -d --wait
 
 # 2. Run the core service (http://localhost:8080/actuator/health)
 cd core

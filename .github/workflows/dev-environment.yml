@@ -1,0 +1,64 @@
+name: Dev environment
+
+# Proves that a new developer can start working: every local service image exists and becomes
+# healthy, and the dev container builds with the right tools and can build the core.
+# Runs only when the development environment changes, so it does not slow other pull requests.
+
+on:
+  pull_request:
+    paths:
+      - ".devcontainer/**"
+      - "compose.yaml"
+      - ".github/workflows/dev-environment.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".devcontainer/**"
+      - "compose.yaml"
+      - ".github/workflows/dev-environment.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-environment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dev-environment:
+    name: Dev environment (local services, dev container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start every local service and wait until each is healthy
+        run: docker compose up --detach --wait --wait-timeout 420
+
+      - name: Show the services
+        run: docker compose ps
+
+      - name: Stop the services before the dev container starts its own
+        run: docker compose down --volumes
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Build and start the dev container
+        run: npx --yes @devcontainers/cli@0.91.0 up --workspace-folder .
+
+      - name: Check the tools inside the dev container
+        run: >-
+          npx --yes @devcontainers/cli@0.91.0 exec --workspace-folder .
+          bash -lc 'java -version && node --version && npm --version && git --version && gh --version && docker --version'
+
+      - name: Build and test the core inside the dev container
+        run: >-
+          npx --yes @devcontainers/cli@0.91.0 exec --workspace-folder .
+          bash -lc 'cd core && ./gradlew --no-daemon check'
+
+      - name: Show service logs
+        if: failure()
+        run: docker ps -a && docker compose logs --no-color --tail 200 || true
