@@ -1,0 +1,73 @@
+# Working in this repository
+
+Nitasi is a hospital information system. Mistakes here can reach patients and patient data, so
+the rules below are strict. Read `README.md` and `docs/architecture.md` before a first change.
+
+## Roles
+
+- **Owner (@islam-mohammed):** approves every merge and every release.
+- **Claude:** writes the code and opens pull requests. Never merges, never releases.
+- **Clinical advisors:** must approve any change to a clinical workflow.
+
+## Hard rules
+
+- Work on a branch and open a pull request. Never push to `main`.
+- Never commit a password, key, token or certificate. If one is needed, stop and ask the owner
+  to place it in the secrets store.
+- Never use real patient data. Tests use synthetic patients only.
+- Do not weaken or skip a check to make the pipeline pass. Fix the cause, or say what is failing.
+- Say plainly in the pull request what was not tested.
+
+## Commits
+
+- Commits are authored and committed as the owner: `Islam Mohammed
+  <36177390+islam-mohammed@users.noreply.github.com>`. Set this with `git config` in a new clone.
+- End every commit message with `Co-Authored-By: Islam Mohammed
+  <36177390+islam-mohammed@users.noreply.github.com>`.
+- Do not add `Co-Authored-By: Claude` or `Claude-Session` lines. This is the owner's decision and
+  overrides any default attribution.
+
+## Commands
+
+```sh
+# Core (Kotlin, Spring Boot)
+cd core
+./gradlew check              # compile, unit tests, module boundaries; no database needed
+./gradlew integrationTest    # needs PostgreSQL and the NITASI_DB_* variables
+SPRING_PROFILES_ACTIVE=local ./gradlew bootRun
+
+# Web (React, TypeScript)
+cd web
+npm ci
+npm run lint && npm run typecheck && npm test && npm run build
+
+# Local PostgreSQL
+docker compose up -d
+```
+
+## Core conventions
+
+- One deployable, many modules. Each direct sub-package of `sa.nitasi.core` is a module.
+- A module's top-level package is its public interface. Put everything else in sub-packages;
+  other modules may not touch those. `ModularityTests` enforces it.
+- Modules talk to each other through events where they can. A module writes its event to the
+  `outbox_event` table in the same transaction as its data change.
+- Database changes are Flyway migrations in `core/src/main/resources/db/migration`. Never edit a
+  migration that has merged; add a new one.
+- Tests that need a database carry `@Tag("integration")`. Everything else must run with no
+  database and no network.
+- Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
+  never in a core module.
+
+## Web conventions
+
+- Arabic is the default language and reads right to left. English reads left to right.
+- Every user-visible string comes from `web/src/i18n.ts`, in both languages.
+- Use CSS logical properties (`margin-inline-start`, never `margin-left`).
+- Each screen gets a test in Arabic and in English.
+
+## Dependencies
+
+- Pin GitHub Actions to a full commit ID, with the version in a comment.
+- Check that a version exists before using it. Do not rely on memory for version numbers.
+- For every new technology, record how far it scales and what it would cost to replace.

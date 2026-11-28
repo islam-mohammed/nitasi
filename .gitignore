@@ -1,0 +1,25 @@
+# Build output
+build/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Tool caches
+.gradle/
+.kotlin/
+node_modules/
+
+# Editors and operating systems
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Local settings and anything that could hold a secret.
+# Secrets never belong in this repository, ignored or not.
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.jks

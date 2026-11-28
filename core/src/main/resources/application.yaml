@@ -1,0 +1,25 @@
+spring:
+  application:
+    name: nitasi-core
+  # The database connection always comes from the environment. There are no defaults,
+  # so a deployment with a missing setting fails at start instead of connecting somewhere wrong.
+  datasource:
+    url: ${NITASI_DB_URL}
+    username: ${NITASI_DB_USER}
+    password: ${NITASI_DB_PASSWORD}
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true

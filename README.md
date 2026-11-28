@@ -1,5 +1,101 @@
 # Nitasi
 
-Nitasi (نِطاسي) is a hospital information system for Arab healthcare markets.
+Nitasi (نِطاسي, classical Arabic for a master physician) is a hospital information system for
+Arab healthcare markets. It launches in Saudi Arabia, for private mid-size hospitals and clinics.
 
-This repository is being set up. The project layout and pipeline arrive in the first pull request.
+The design is described in the architecture document, summarised in
+[docs/architecture.md](docs/architecture.md).
+
+## What is in this repository
+
+| Folder | What it holds | Built with |
+| --- | --- | --- |
+| `core/` | The core service: one deployable made of modules | Kotlin, Spring Boot, PostgreSQL |
+| `web/` | The web application, Arabic first, with English | React, TypeScript, Vite |
+| `docs/` | Design notes and decisions | Markdown |
+| `.github/` | The pipeline, code owners and pull request template | GitHub Actions |
+
+The integration hub, AI gateway, mobile app and deployment files get their own folders as they are built.
+
+### Core modules
+
+`core/` is a modular monolith. Each folder under `core/src/main/kotlin/sa/nitasi/core/` is one module:
+
+| Module | Covers |
+| --- | --- |
+| `patients` | Identity, demographics and insurance coverage |
+| `scheduling` | Appointments, clinics and resources |
+| `clinical` | Encounters, notes, diagnoses and vital signs |
+| `orders` | Requests for tests, procedures and medication |
+| `pharmacy` | Dispensing, formulary and stock |
+| `laboratory` | Specimens, tests and results |
+| `dental` | Tooth charting, treatment plans and dental procedures |
+| `billing` | Charges, invoices, eligibility, authorisation and claims |
+
+A module may use another module's top-level package only. Anything in a deeper package is private
+to its module. A test fails the build when this rule is broken.
+
+## Running it on your machine
+
+You need Java 25, Node.js 24 and Docker.
+
+```sh
+# 1. Start a local PostgreSQL
+docker compose up -d
+
+# 2. Run the core service (http://localhost:8080/actuator/health)
+cd core
+SPRING_PROFILES_ACTIVE=local ./gradlew bootRun
+
+# 3. Run the web application (http://localhost:5173)
+cd web
+npm ci
+npm run dev
+```
+
+## Checks
+
+| Command | What it checks | Needs a database |
+| --- | --- | --- |
+| `cd core && ./gradlew check` | Compiles, unit tests, module boundaries | No |
+| `cd core && ./gradlew integrationTest` | Starts the service against PostgreSQL and runs the migrations | Yes |
+| `cd web && npm run lint` | Code rules | No |
+| `cd web && npm run typecheck` | Types | No |
+| `cd web && npm test` | Screens behave correctly in Arabic and English | No |
+| `cd web && npm run build` | The production bundle builds | No |
+
+The pipeline in `.github/workflows/ci.yml` runs all of these on every pull request.
+
+### Pipeline status
+
+The architecture document lists ten checks. This table shows which exist today.
+
+| Check | Status |
+| --- | --- |
+| Build and unit tests | In place |
+| Module-boundary tests | In place |
+| Integration tests with a real PostgreSQL | In place |
+| Migration check | In place (migrations run inside the integration tests) |
+| Arabic and English interface tests | In place (first tests) |
+| Integration tests with the event bus | Not yet: arrives with the outbox relay |
+| Contract tests | Not yet: arrives with the first API |
+| Gateway conformance (NPHIES, ZATCA) | Not yet: arrives with the integration hub |
+| Security scans | Not yet: next pull request |
+| AI evaluation and speed check | Not yet: arrive with the AI gateway and the first screens |
+
+## How a change ships
+
+1. Every change arrives as a pull request. Nothing is pushed straight to `main`.
+2. The pipeline must pass.
+3. The owner approves the merge. A clinical advisor also approves any change to a clinical workflow.
+4. Releases are a separate, second approval.
+
+## Rules that do not bend
+
+- No password, key, token or certificate is ever committed, in any file, for any environment.
+- No real patient data in this repository, in tests, or in any test environment.
+- Patient data stays inside the Kingdom of Saudi Arabia.
+
+## Licence
+
+Proprietary. All rights reserved by the owner. No licence is granted.

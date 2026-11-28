@@ -1,0 +1,42 @@
+# Architecture in one page
+
+The full architecture document is kept by the owner:
+[HIS Platform Architecture: The Whole Picture](https://claude.ai/artifact/Up2DAHXAGJ5JwCkWJJQGSp).
+This page is the short version for anyone working in the code.
+
+## Shape
+
+- **A modular monolith core.** One service, eight modules: patients, scheduling, clinical records,
+  orders, pharmacy, laboratory, dental, billing and claims. Module boundaries are enforced by a test.
+- **Five satellite services,** added as they are needed: integration hub, AI gateway, real-time,
+  analytics, imaging.
+- **Events as the backbone.** A module writes an event to an outbox table in the same transaction
+  as its data. A relay publishes it to a Kafka-protocol event log.
+- **Country packs.** Code sets, VAT rules, tooth numbering and gateways differ by country and are
+  never written into a core module.
+- **One cell per country.** Patient data for Saudi Arabia stays in Saudi Arabia.
+
+## Technology
+
+| Part | Choice |
+| --- | --- |
+| Core | Kotlin on the JVM, Spring Boot |
+| Database | PostgreSQL; one database per hospital, a shared one for small clinics |
+| Events | Outbox table in PostgreSQL feeding Apache Kafka |
+| Long-running work | Temporal |
+| Web | React and TypeScript, right-to-left first |
+| Mobile | React Native |
+| AI services | Python, behind a single AI gateway |
+| Sign-in and access | Keycloak and a policy engine |
+| Running it | Kubernetes, Helm, Argo CD, OpenTofu, OpenTelemetry |
+
+## Rules the code must keep
+
+1. The core never waits for a gateway. Calls to NPHIES, ZATCA and others run as durable workflows.
+2. Every AI output is a draft until a person signs it.
+3. Patient text goes only to models that run inside the Kingdom or that we host ourselves.
+4. Nothing reaches production without two human approvals: the merge, then the release.
+
+## Decisions still open
+
+The hosting provider is not yet chosen. Nothing in this repository may depend on one cloud provider.
