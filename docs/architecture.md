@@ -44,6 +44,12 @@ $750 a month for the pilot on list prices, against about $1,950 on Google Cloud.
 
 - **Primary site:** Oracle Cloud, Riyadh. **Secondary site:** Oracle Cloud, Jeddah.
 - **Backups:** encrypted copies with a second provider inside the Kingdom.
+- **How far it scales:** Riyadh and Jeddah are both full Oracle Cloud commercial regions, so
+  the primary and the secondary site stay inside the Kingdom. The pilot sizing above sits far below
+  what either region offers. The limits that bite first are this tenancy's per-region service
+  limits, which Oracle raises on request, and PostgreSQL's single writer, which the pilot does not
+  approach. Confirm the compute, storage and database limits with Oracle before the pilot grows,
+  and record the agreed numbers here.
 - **Exit:** the core uses only portable services (Kubernetes, PostgreSQL, S3-compatible storage,
   a Kafka-protocol event log), so moving to another provider is estimated at one to three weeks.
   Infrastructure code may name Oracle; application code may not.
