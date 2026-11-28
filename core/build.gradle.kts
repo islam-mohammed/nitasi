@@ -62,7 +62,7 @@ tasks.test {
 }
 
 // Tests that need a running PostgreSQL. Run with `./gradlew integrationTest`.
-val integrationTest by tasks.registering(Test::class) {
+tasks.register<Test>("integrationTest") {
     description = "Runs the tests that need a running PostgreSQL database."
     group = "verification"
     testClassesDirs = sourceSets.test.get().output.classesDirs
