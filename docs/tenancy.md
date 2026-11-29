@@ -1,8 +1,8 @@
 # Tenancy: keeping customers apart
 
 **Status: design, 29 November 2026. Nothing in this document is built yet.** Task P1-01.
-The owner settles the points under [Decisions for the owner](#decisions-for-the-owner) before the
-code starts.
+The owner settled the open points on 29 November 2026. They are recorded under
+[What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
 
 A mistake in this part shows one customer's patients to another. So the design puts several
 barriers between customers, refuses to work when it does not know the customer, and is proven by
@@ -22,7 +22,7 @@ tests that every later table has to pass.
 | Binding | The tenant that the core has fixed for one piece of work, such as one request |
 
 **The wall stands at the tenant.** Nothing in the core reads across tenants. Inside a tenant, data
-is shared on purpose: a patient has one record in every facility of a hospital group. What a user
+is shared on purpose: a patient has one record across all the tenant's facilities. What a user
 may see inside their own tenant is limited by permissions (P1-04), which use facility and
 department. It is not limited by the mechanism in this document.
 
@@ -31,8 +31,8 @@ patient data does not cross a border.
 
 ## The design in brief
 
-1. Each tenant's data lives in exactly one database. A hospital gets a dedicated one. Small
-   clinics share one.
+1. Each tenant's data lives in exactly one database. By default a hospital gets a dedicated one
+   and small clinics share one. The customer can choose otherwise at setup.
 2. Both kinds have the same tables and run the same code. A dedicated database is a shared
    database with one tenant in it.
 3. Every table that holds customer data carries the tenant's ID. PostgreSQL itself refuses to
@@ -41,15 +41,39 @@ patient data does not cross a border.
 5. With no tenant bound, module code gets no database connection.
 6. A test fails the build when a new table lacks any of this.
 
-## Decisions for the owner
+## What is fixed and what each customer chooses
 
-| # | Question | Recommended | The other choice |
+Decided by the owner on 29 November 2026.
+
+**Fixed for every customer:**
+
+| Rule | Why |
+| --- | --- |
+| Every customer has its own web address under a Nitasi domain (needs P0-12), for example `demo-clinic.nitasi.sa` | It is how the core knows the tenant before sign-in |
+| An account belongs to one tenant. A doctor who works for two unrelated customers has two accounts | A shared account spans two customers, so neither could choose it alone. It would need one sign-in system across customers, and a stolen account would then reach several of them |
+
+An account works in every facility of its own tenant. A customer's own corporate sign-in can be
+connected to its tenant; that is designed in P1-02.
+
+**Chosen by each customer at setup:**
+
+| Choice | Options | Default | Changing it later |
 | --- | --- | --- | --- |
-| 1 | Is a hospital group one tenant? | **Yes.** Its hospitals are facilities in one database, so a patient has one record across the group. The architecture document says "one database per hospital"; this design reads that as one per hospital customer | Each hospital is its own tenant. Stronger separation inside the group, but its hospitals share no patient record |
-| 2 | Does each customer get its own web address? | **Yes**, under a Nitasi domain (needs P0-12), for example `demo-clinic.nitasi.sa`. A customer's own domain can be added later as one more row in the catalogue | One address for everyone. Then the tenant is unknown until after sign-in, and one sign-in page serves all customers |
-| 3 | Does an account belong to one tenant only? | **Yes.** A doctor who works for two unrelated customers has two accounts. No account spans tenants | One account for several customers. Convenient, but every permission check must then also ask "which customer now?" |
-| 4 | Are the limits of the shared database accepted for small clinics? They are listed under [Dedicated and shared compared](#dedicated-and-shared-compared) and [Known limits](#known-limits) | **Yes**, with a dedicated database offered as a paid option. The design can place any single tenant alone | Every clinic gets its own database. Strongest, and the highest cost for each clinic |
-| 5 | Does each hospital's database run on its own PostgreSQL server? | **Yes in production**, decided with prices in P1-29. Only then can one hospital be restored to a point in time by itself or hold its own key, and only then are its database credentials separate by more than a permission setting. The core works either way | Many hospital databases on one server. Cheaper, but a restore to a point in time rewinds all of them together |
+| How a hospital group is set up | One tenant with its hospitals as facilities, so a patient has one record across the group. Or one tenant for each hospital: stronger separation, but no shared record and separate accounts | One tenant | Joining or splitting tenants is a data migration. Not built |
+| Database | Shared with other customers, or dedicated | Shared for small clinics, dedicated for hospitals | Possible: a copy of the tenant's rows and a change in the catalogue. The tool is not built |
+| Database server, for a dedicated database | Its own PostgreSQL server, or a server shared with other dedicated databases | Its own server in production | Possible with a short stop: the database is moved and the catalogue changed. Not built |
+| Web address | The Nitasi address alone, or the customer's own domain as well | The Nitasi address alone | Easy: one more row in the catalogue, and a certificate |
+
+- The choices are options of the command that creates a tenant (step 8 of the build order). Setup
+  screens come with the setup playbook (P6-10).
+- Every release is tested on a shared and on a dedicated database anyway, so the first two choices
+  add no code. The server choice means that backup and restore are built and rehearsed for both
+  kinds of server (P1-29, P1-33).
+- What each option gives is under [Dedicated and shared compared](#dedicated-and-shared-compared)
+  and [Known limits](#known-limits). A customer should see both before choosing.
+- Only its own server lets one customer be restored to a point in time by itself or hold its own
+  key, and only then are its database credentials separate by more than a permission setting.
+- The prices of the options are the owner's to set.
 
 ## How one request reaches its data
 
@@ -71,7 +95,7 @@ patient data does not cross a border.
 | 3 | Fail closed. No tenant, no connection | Background work or a new thread that runs without a tenant |
 | 4 | Checks in the pipeline: a structure test and isolation tests | A new table, key, view, function or grant that weakens barriers 1 to 3 |
 
-A hospital in a dedicated database stands behind barriers 1 and 2. Clinics in a shared database
+A tenant in a dedicated database stands behind barriers 1 and 2. Tenants in a shared database
 are kept apart from each other by barrier 2 alone. Both barriers follow the binding, so a wrong
 binding defeats both. See [Known limits](#known-limits).
 
@@ -289,8 +313,8 @@ catalogue is back: a hospital that keeps working matters more than a suspension 
 - Numbers that an authority issues to a site, such as a licence number, belong to the country pack
   (P1-13), not to these tables.
 - `outbox_event` gains `tenant_id` and the pattern.
-- A tenant is created by a command that an operator runs. Screens come with the setup playbook
-  (P6-10).
+- A tenant is created by a command that an operator runs, with the customer's setup choices.
+  Screens come with the setup playbook (P6-10).
 
 ## Changing the databases (migrations)
 
@@ -321,16 +345,16 @@ binding, never from the request.** Each task below applies it.
 | Audit log | Each entry carries the tenant and is kept in that tenant's database | P1-05 |
 | Sign-in | A token names exactly one tenant. How Keycloak is laid out to guarantee that | P1-02 |
 | Logs and traces | The tenant's ID on every line and span. Never patient data | P1-34 |
-| Backups | A hospital's backups are its own. A shared database is backed up as a whole. A dump needs its own role, because the owner's is refused | P1-33 |
+| Backups | A dedicated database's backups are its own. A shared database is backed up as a whole. A dump needs its own role, because the owner's is refused | P1-33 |
 | Satellite services | Each message to the integration hub, AI gateway, real-time, analytics or imaging service carries the tenant, and each service keeps tenants apart in its own store | With each service |
 | Cache | Keys start with the tenant | When a cache is first used |
 
 ## Dedicated and shared compared
 
-| | Dedicated (hospitals) | Shared (small clinics) |
+| | Dedicated (default for hospitals) | Shared (default for small clinics) |
 | --- | --- | --- |
 | Barriers between customers | Its own database and login, and row-level security | Row-level security |
-| Restore to a point in time | That hospital alone, if it has its own PostgreSQL server. PostgreSQL restores a whole server, never one database | The whole shared database. One clinic's data is copied back from a restored copy, by hand |
+| Restore to a point in time | That customer alone, if it has its own PostgreSQL server. PostgreSQL restores a whole server, never one database | The whole shared database. One customer's data is copied back from a restored copy, by hand |
 | Customer holds its own key | Possible, with its own server | Not possible |
 | A heavy user slows others | No, with its own server | Possible. Limited by time limits on statements |
 | Leaving | The database and its backups are deleted | Its rows are deleted. They stay in backups until those expire |
@@ -342,15 +366,15 @@ P1-01.
 
 ## Known limits
 
-1. **One database barrier between clinics.** In a shared database, row-level security is the only
-   barrier inside the database. The tests, the role check and the security review (P6-05) guard it.
+1. **One database barrier in a shared database.** There, row-level security is the only barrier
+   between customers. The tests, the role check and the security review (P6-05) guard it.
 2. **A wrong binding.** Routing and row-level security both follow the tenant that the core bound.
    If the core binds the wrong tenant, for example through a fault in the token check, the request
    acts as that tenant. This is why binding is allowed in five places only and cannot be changed
    once made.
 3. **Injected SQL.** The core sets the tenant itself. Code that could run SQL of an attacker's
    choosing as the core could therefore choose another tenant in the same database. In a dedicated
-   database the damage stops at that hospital. In a shared database it reaches every clinic in it.
+   database the damage stops at that customer. In a shared database it reaches every customer in it.
    The defences are queries that always pass values as parameters, the code analysis that already
    blocks merges, the security review (P6-05) and the penetration test.
 4. **The core holds every database's login.** Whoever takes over the core process reaches them
@@ -381,7 +405,7 @@ already in the build.
 | Alternative | Why not |
 | --- | --- |
 | One shared database for everyone | Cheapest, but one barrier for hospitals too, and no restore or key for a single hospital |
-| A database for every tenant, clinics included | Strongest, but hundreds of small databases to pay for and run. Kept as a paid option (decision 4) |
+| A database for every tenant, clinics included | Strongest, but as a rule for everyone it means hundreds of small databases to pay for and run. Offered as a setup choice instead |
 | A PostgreSQL schema for each tenant | Every migration runs once for each schema inside one database, and switching schema by setting is easier to get wrong than a policy that the database checks on every row |
 | Filtering by tenant in application code only | One forgotten filter is a leak, and nothing in the database stops it |
 | The tenant in a request header | A client can set it |
@@ -424,13 +448,14 @@ Each step is one pull request with its own tests. P1-01 is done when step 9 has 
 | 5 | Routing: a pool for each database, no tenant no connection, the tenant set at the start of each transaction, the check of each database (R6), and health from the catalogue |
 | 6 | The facility and department tables, their lookup for other modules, and their change events |
 | 7 | Finding the tenant from the address, the refusals, and the place where sign-in plugs in |
-| 8 | The command that creates a tenant, and synthetic tenants for development: two clinics in a shared database and one hospital in a dedicated one |
+| 8 | The command that creates a tenant with its setup choices, and synthetic tenants for development: two clinics in a shared database and one hospital in a dedicated one |
 | 9 | The full isolation tests from end to end, and the two-tenant setup that other modules reuse |
 
 ## Not part of P1-01
 
 - Sign-in (P1-02), and permissions inside a tenant (P1-04).
-- Moving a tenant between databases, merging two tenants, and deleting a tenant that leaves.
+- Moving a tenant between databases or servers, joining or splitting tenants, and deleting a
+  tenant that leaves.
 - Keys held by the customer, and one core for each hospital.
 - Setup screens (P6-10), and switching modules on for each customer.
 - Rooms, beds and working hours (P2-06 and phase 4).
