@@ -43,6 +43,9 @@ deployment is built.
 
 ## When the scan fails
 
+`Image (core)` and `Image (web)` are required by the `Protect main` ruleset, so a failure stops
+every merge into `main`.
+
 | Where the vulnerability is | Fix |
 | --- | --- |
 | An Alpine package | Rebuild: packages are updated during every build |
@@ -66,6 +69,12 @@ Licences of the operating system packages are not checked.
 
 Dependabot updates the base images and the GitHub Actions. It does **not** update Syft, Grype or
 the emulator image. Change a version together with its SHA-256 or digest in `images.yml`.
+
+## Visibility
+
+The two packages on GitHub Container Registry are **public**: anyone can download them.
+Observed on 29 November 2026 after the first publication. GitHub says a public package cannot
+be made private again.
 
 ## Not done yet
 
