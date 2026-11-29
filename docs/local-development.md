@@ -114,3 +114,9 @@ is why SeaweedFS is used here.
 The **Dev environment** pipeline check runs whenever the development environment changes. It
 starts every service and waits until each is healthy, then builds the dev container, checks the
 tool versions inside it and builds the core there.
+
+It downloads a lot from outside registries, which sometimes refuse a request for a moment
+(Maven Central's "429 Too Many Requests") or drop a connection. So it keeps Gradle's downloads
+between runs, Gradle waits and tries again when a download is refused (`core/gradle.properties`),
+and a dev container build that fails is tried once more. The check still fails if a service is
+unhealthy or the core does not build.

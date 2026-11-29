@@ -46,8 +46,34 @@ jobs:
         with:
           node-version: 26
 
+      # Gradle inside the dev container keeps its downloads in .gradle-home, inside the checkout,
+      # so they can be kept between runs. Most runs then fetch nothing from Maven Central, which
+      # rate-limits GitHub's shared machines. A stale cache costs only time: anything missing is
+      # downloaded again.
+      - name: Restore Gradle downloads from earlier runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .gradle-home/caches/modules-2
+            .gradle-home/wrapper
+          key: dev-container-gradle-${{ hashFiles('core/*.gradle.kts', 'core/gradle.properties', 'core/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: dev-container-gradle-
+
+      # The build downloads the container's tools from several registries. A dropped connection
+      # there is not a fault in this repository, so a failed build is tried once more. A second
+      # failure fails the check.
       - name: Build and start the dev container
-        run: npx --yes @devcontainers/cli@0.91.0 up --workspace-folder .
+        run: |
+          for attempt in 1 2; do
+            if npx --yes @devcontainers/cli@0.91.0 up --workspace-folder .; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+              echo "::warning::The dev container did not build; trying once more in 30 seconds."
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Check the tools inside the dev container
         run: >-
@@ -57,7 +83,7 @@ jobs:
       - name: Build and test the core inside the dev container
         run: >-
           npx --yes @devcontainers/cli@0.91.0 exec --workspace-folder .
-          bash -lc 'cd core && ./gradlew --no-daemon check'
+          bash -lc 'cd core && GRADLE_USER_HOME=/workspaces/nitasi/.gradle-home ./gradlew --no-daemon check'
 
       - name: Show service logs
         if: failure()
