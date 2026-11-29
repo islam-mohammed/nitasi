@@ -45,14 +45,14 @@ You need only **Docker** and **VS Code** with the Dev Containers extension (or a
    `https://github.com/islam-mohammed/nitasi`. On Windows and macOS this is much faster than
    opening a folder from your own disk.
 2. Wait for the first build (several minutes; later starts take seconds). It installs Java 25,
-   Node 24, Git and the GitHub CLI, and starts every local service.
+   Node 26, Git and the GitHub CLI, and starts every local service.
 3. In the container's terminal, run the core and the web app as in steps 2 and 3 below.
 
 The same setup works in GitHub Codespaces, in a browser.
 
 ### Without the dev container
 
-You need Java 25, Node.js 24 and Docker.
+You need Java 25, Node.js 26 and Docker.
 
 ```sh
 # 1. Start the local services (PostgreSQL, Kafka, Keycloak, Temporal, file storage)
