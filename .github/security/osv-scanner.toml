@@ -1,0 +1,63 @@
+# Exceptions to the "Dependencies and licences" check. Every entry needs a reason, and a
+# vulnerability exception also needs an end date, so that it is looked at again. No
+# vulnerability is excepted today.
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# effectiveUntil = 2027-01-31
+# reason = "Why this cannot affect Nitasi, and what will remove the exception."
+
+# Licence corrections. The scanner takes licences from deps.dev, which calls these
+# "non-standard" or lists both choices of a dual licence. Each entry states what the package
+# itself declares in its Maven metadata (checked 29 November 2026). They are not tied to a
+# version, so that updates pass; a library that changed its licence would not be noticed here.
+
+[[PackageOverrides]]
+name = 'ch\.qos\.logback:logback-(classic|core)'
+nameIsRegex = true
+ecosystem = "Maven"
+license.override = ["EPL-2.0"]
+reason = "Ships. Offered under EPL-2.0 or LGPL-2.1; we take EPL-2.0."
+
+[[PackageOverrides]]
+name = "jakarta.annotation:jakarta.annotation-api"
+ecosystem = "Maven"
+license.override = ["EPL-2.0"]
+reason = "Ships. Offered under EPL-2.0 or GPL-2.0 with the classpath exception; we take EPL-2.0."
+
+[[PackageOverrides]]
+name = "org.hdrhistogram:HdrHistogram"
+ecosystem = "Maven"
+license.override = ["BSD-2-Clause"]
+reason = "Ships. Offered under CC0-1.0 or BSD-2-Clause; we take BSD-2-Clause."
+
+[[PackageOverrides]]
+name = "org.checkerframework:checker-qual"
+ecosystem = "Maven"
+license.override = ["MIT"]
+reason = "Ships. Declares MIT."
+
+[[PackageOverrides]]
+name = "jakarta.activation:jakarta.activation-api"
+ecosystem = "Maven"
+license.override = ["BSD-3-Clause"]
+reason = "Tests only. Declares BSD-3-Clause (the Eclipse Distribution License 1.0)."
+
+[[PackageOverrides]]
+name = "jakarta.xml.bind:jakarta.xml.bind-api"
+ecosystem = "Maven"
+license.override = ["BSD-3-Clause"]
+reason = "Tests only. Declares BSD-3-Clause (the Eclipse Distribution License 1.0)."
+
+[[PackageOverrides]]
+name = "com.tngtech.archunit:archunit"
+ecosystem = "Maven"
+license.override = ["Apache-2.0", "BSD-3-Clause"]
+reason = "Tests only. Declares Apache-2.0, and 'BSD' for the ASM code it contains, linking to ASM's three-clause licence."
+
+[[PackageOverrides]]
+name = 'org\.junit(\.[a-z]+)?:.+'
+nameIsRegex = true
+ecosystem = "Maven"
+license.override = ["EPL-2.0"]
+reason = "Tests only. JUnit declares EPL-2.0."

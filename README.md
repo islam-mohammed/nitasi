@@ -79,7 +79,9 @@ npm run dev
 | `cd web && npm test` | Screens behave correctly in Arabic and English | No |
 | `cd web && npm run build` | The production bundle builds | No |
 
-The pipeline in `.github/workflows/ci.yml` runs all of these on every pull request.
+The pipeline in `.github/workflows/ci.yml` runs all of these on every pull request. A second one,
+`.github/workflows/security.yml`, scans the code, the history and the dependencies; see
+[docs/security-scans.md](docs/security-scans.md).
 
 ### Pipeline status
 
@@ -95,7 +97,7 @@ The architecture document lists ten checks. This table shows which exist today.
 | Integration tests with the event bus | Not yet: arrives with the outbox relay |
 | Contract tests | Not yet: arrives with the first API |
 | Gateway conformance (NPHIES, ZATCA) | Not yet: arrives with the integration hub |
-| Security scans | Not yet: next pull request |
+| Security scans | In place: code analysis, secrets, dependencies and licences. Container image scanning arrives with the images |
 | AI evaluation and speed check | Not yet: arrive with the AI gateway and the first screens |
 
 ## How a change ships
