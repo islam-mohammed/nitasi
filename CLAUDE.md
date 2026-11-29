@@ -6,8 +6,22 @@ the rules below are strict. Read `README.md` and `docs/architecture.md` before a
 ## Roles
 
 - **Owner (@islam-mohammed):** approves every merge and every release.
-- **Claude:** writes the code and opens pull requests. Never merges, never releases.
+- **Claude:** writes the code and opens pull requests. Merges only when the owner asks (see
+  Merging). Never releases.
 - **Clinical advisors:** must approve any change to a clinical workflow.
+
+## Merging
+
+When the owner asks Claude to merge, Claude merges. That request is the owner's approval of the
+merge.
+
+- Merge only what the owner asked for ("merge #13", "merge all the open ones"). A request does
+  not carry over to a pull request opened later, or to new changes pushed after it.
+- Merge only when the checks have passed. If one is failing, say so instead of merging. If the
+  branch is behind `main`, update it and wait for the checks to run again.
+- Never get around a protection to merge: no `--admin`, and no change to a ruleset.
+- A change to a clinical workflow still needs a clinical advisor's approval first.
+- Use a merge commit.
 
 ## Hard rules
 
