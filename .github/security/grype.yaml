@@ -1,0 +1,9 @@
+# Exceptions to the container image scan. There are none. The scan fails on a high or critical
+# vulnerability that has a fix. Each exception needs a comment with the reason and an end date.
+#
+# ignore:
+#   # Why it cannot affect Nitasi. Remove by 2027-01-31.
+#   - vulnerability: CVE-0000-00000
+#     package:
+#       name: example
+ignore: []
