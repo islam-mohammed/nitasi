@@ -32,6 +32,16 @@ merge.
 - Do not weaken or skip a check to make the pipeline pass. Fix the cause, or say what is failing.
 - Say plainly in the pull request what was not tested.
 
+## Project plan
+
+- The master project plan is the owner's file `D:\Business\Nitasi\Nitasi project plan.xlsx`.
+  It lists every task with its ID (such as `P1-01`), status, recommended model and effort.
+- Read it before starting a task, and work on tasks by their ID.
+- When a task changes status (Ready, In review, Done), update its row in that file, and the
+  tasks that waited for it. Close the file in Excel first; never overwrite edits made since
+  you last read it. Keep its sheets, dropdowns and formulas intact.
+- Older copies, such as the plan Sheet on claude.ai, are no longer kept up to date.
+
 ## Commits
 
 - Commits are authored and committed as the owner: `Islam Mohammed
