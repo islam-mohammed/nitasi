@@ -1,0 +1,20 @@
+# The dev container itself. Paths are relative to the repository root, because ../compose.yaml
+# is the first compose file and sets the project directory.
+services:
+  dev:
+    # Ubuntu 24.04; Java, Node and the other tools are added by the features in devcontainer.json.
+    image: mcr.microsoft.com/devcontainers/base:3-noble
+    command: sleep infinity
+    volumes:
+      - .:/workspaces/nitasi:cached
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      # Inside the container the services are reached by name, not localhost.
+      NITASI_DB_HOST: postgres
+      NITASI_KAFKA_BOOTSTRAP: kafka:19092
+      NITASI_KEYCLOAK_URL: http://keycloak:8080
+      NITASI_TEMPORAL_ADDRESS: temporal:7233
+      NITASI_S3_ENDPOINT: http://s3:8333
+    depends_on:
+      postgres:
+        condition: service_healthy

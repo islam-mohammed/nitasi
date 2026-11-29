@@ -26,6 +26,10 @@ the rules below are strict. Read `README.md` and `docs/architecture.md` before a
   <36177390+islam-mohammed@users.noreply.github.com>`.
 - Do not add `Co-Authored-By: Claude` or `Claude-Session` lines. This is the owner's decision and
   overrides any default attribution.
+- Commits here are not signed yet. If signing is ever required and a commit or push is rejected
+  for it, stop and ask the owner. Never pass `--no-gpg-sign`, never turn signing off, and never
+  create or commit a signing key. `docs/signed-commits.md` records the setup and the order it
+  has to happen in.
 
 ## Commands
 
@@ -41,9 +45,13 @@ cd web
 npm ci
 npm run lint && npm run typecheck && npm test && npm run build
 
-# Local PostgreSQL
-docker compose up -d
+# Local services (PostgreSQL, Kafka, Keycloak, Temporal, S3 storage)
+docker compose up -d --wait
 ```
+
+The dev container (`.devcontainer/`) gives every developer the same tools on any operating
+system; see `docs/local-development.md`. Inside it, services are reached by name
+(`postgres`, `kafka`, ...), not `localhost`.
 
 ## Core conventions
 

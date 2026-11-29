@@ -16,8 +16,28 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Held back, not skipped. typescript-eslint caps its peer range at
+      # typescript <6.1.0, and no published release supports TypeScript 7, so a
+      # major bump cannot install: 'npm ci' fails with ERESOLVE. Remove this
+      # entry once typescript-eslint ships TypeScript 7 support, then take the
+      # major deliberately. Checked 29 November 2026 against the npm registry.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
+    schedule:
+      interval: weekly
+
+  # The dev container's features (Java, Node, GitHub CLI, Docker).
+  - package-ecosystem: devcontainers
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The local service images in compose.yaml and .devcontainer/compose.yaml.
+  - package-ecosystem: docker-compose
+    directories: ["/", "/.devcontainer"]
     schedule:
       interval: weekly

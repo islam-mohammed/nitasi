@@ -1,0 +1,47 @@
+{
+  // One development environment for every developer, on Windows, macOS or Linux.
+  // Needs only Docker and an editor that supports dev containers (VS Code, JetBrains).
+  // The local platform services come from ../compose.yaml; the dev container itself from ./compose.yaml.
+  "name": "Nitasi",
+  "dockerComposeFile": ["../compose.yaml", "compose.yaml"],
+  "service": "dev",
+  "runServices": ["dev", "postgres", "kafka", "keycloak", "temporal", "s3"],
+  "workspaceFolder": "/workspaces/nitasi",
+  "shutdownAction": "stopCompose",
+
+  // The same tool versions as the pipeline: Temurin Java 25 and Node 26.
+  "features": {
+    "ghcr.io/devcontainers/features/java:1": { "version": "25", "jdkDistro": "tem" },
+    "ghcr.io/devcontainers/features/node:2": { "version": "26" },
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+
+  "forwardPorts": [8080, 5173, 8180, 8233, 8333],
+  "portsAttributes": {
+    "8080": { "label": "Core service" },
+    "5173": { "label": "Web app" },
+    "8180": { "label": "Keycloak admin" },
+    "8233": { "label": "Temporal UI" },
+    "8333": { "label": "File storage (S3)" }
+  },
+
+  "postCreateCommand": "cd web && npm ci",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "vscjava.vscode-gradle",
+        "fwcd.kotlin",
+        "dbaeumer.vscode-eslint",
+        "redhat.vscode-yaml",
+        "EditorConfig.EditorConfig"
+      ],
+      "settings": {
+        "files.eol": "\n",
+        "editor.renderControlCharacters": true,
+        "editor.unicodeHighlight.ambiguousCharacters": false
+      }
+    }
+  }
+}

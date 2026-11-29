@@ -1,7 +1,8 @@
 # Settings for a developer machine only. They match compose.yaml in the repository root.
 # Activate with SPRING_PROFILES_ACTIVE=local. Never use this profile outside a laptop.
+# NITASI_DB_HOST is "postgres" inside the dev container and defaults to localhost elsewhere.
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/nitasi
+    url: jdbc:postgresql://${NITASI_DB_HOST:localhost}:5432/nitasi
     username: nitasi
     password: nitasi-local-only
