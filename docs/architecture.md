@@ -15,6 +15,8 @@ This page is the short version for anyone working in the code.
 - **Country packs.** Code sets, VAT rules, tooth numbering and gateways differ by country and are
   never written into a core module.
 - **One cell per country.** Patient data for Saudi Arabia stays in Saudi Arabia.
+- **Customers kept apart.** How one customer's data is separated from another's is designed in
+  [tenancy.md](tenancy.md). It is not built yet.
 
 ## Technology
 
