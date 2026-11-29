@@ -138,16 +138,6 @@ jobs:
         working-directory: web
         run: npm sbom --package-lock-only --omit=dev --sbom-format cyclonedx > ../out/npm.cdx.json
 
-      - name: Scan both images
-        run: |
-          status=0
-          for arch in amd64 arm64; do
-            echo "== $IMAGE $arch"
-            grype "sbom:$RUNNER_TEMP/$arch.syft.json" --config .github/security/grype.yaml \
-              --only-fixed --fail-on high || status=1
-          done
-          exit "$status"
-
       - name: Start the core against a database and require that it is ready
         if: matrix.image == 'core'
         run: |
@@ -175,6 +165,16 @@ jobs:
           fi
           curl -fsS http://localhost:8080/some/screen | grep -q 'id="root"'
           curl -fsSI http://localhost:8080/ | grep -qi '^content-security-policy:'
+
+      - name: Scan both images
+        run: |
+          status=0
+          for arch in amd64 arm64; do
+            echo "== $IMAGE $arch"
+            grype "sbom:$RUNNER_TEMP/$arch.syft.json" --config .github/security/grype.yaml \
+              --only-fixed --fail-on high || status=1
+          done
+          exit "$status"
 
       - name: Keep the scanned image and its lists
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

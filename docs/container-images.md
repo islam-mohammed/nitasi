@@ -10,10 +10,10 @@ On every pull request, on `main` and every Monday:
 1. Each image is built.
 2. Syft lists what it contains, in CycloneDX form. The web app's bundled libraries are listed
    from `package-lock.json`, because they cannot be recognised once bundled.
-3. Grype scans it. A **high or critical** vulnerability **that has a fix** fails the check.
-   Before that, Grype must catch two planted vulnerabilities.
-4. The amd64 image is started: the core against a database, the web app on its own, both with a
+3. The amd64 image is started: the core against a database, the web app on its own, both with a
    read-only file system.
+4. Grype scans it. A **high or critical** vulnerability **that has a fix** fails the check.
+   Before that, Grype must catch two planted vulnerabilities.
 
 On `main` only, and only if both images passed:
 
