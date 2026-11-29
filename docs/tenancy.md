@@ -1,0 +1,461 @@
+# Tenancy: keeping customers apart
+
+**Status: design, 29 November 2026. Nothing in this document is built yet.** Task P1-01.
+The owner settled the open points on 29 November 2026. They are recorded under
+[What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
+
+A mistake in this part shows one customer's patients to another. So the design puts several
+barriers between customers, refuses to work when it does not know the customer, and is proven by
+tests that every later table has to pass.
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Cell | One country's complete deployment. See [architecture.md](architecture.md) |
+| Tenant | One customer: the organisation that signs the contract and answers for its patients' data. A clinic, a clinic chain, a hospital or a hospital group |
+| Facility | One site of a tenant where care is given, such as a hospital or a branch clinic. Every tenant has at least one |
+| Department | A unit inside a facility, such as a ward, an outpatient clinic, the pharmacy or the laboratory |
+| Catalogue | A small database in each cell. It lists the tenants and says where each one's data lives. It holds no patient data |
+| Dedicated database | A database that holds one tenant |
+| Shared database | A database that holds many tenants |
+| Binding | The tenant that the core has fixed for one piece of work, such as one request |
+
+**The wall stands at the tenant.** Nothing in the core reads across tenants. Inside a tenant, data
+is shared on purpose: a patient has one record across all the tenant's facilities. What a user
+may see inside their own tenant is limited by permissions (P1-04), which use facility and
+department. It is not limited by the mechanism in this document.
+
+A tenant belongs to one cell. A group that works in two countries is one tenant in each, because
+patient data does not cross a border.
+
+## The design in brief
+
+1. Each tenant's data lives in exactly one database. By default a hospital gets a dedicated one
+   and small clinics share one. The customer can choose otherwise at setup.
+2. Both kinds have the same tables and run the same code. A dedicated database is a shared
+   database with one tenant in it.
+3. Every table that holds customer data carries the tenant's ID. PostgreSQL itself refuses to
+   return or change a row of any other tenant (row-level security).
+4. A request finds its tenant from the signed sign-in token, and the web address must agree.
+5. With no tenant bound, module code gets no database connection.
+6. A test fails the build when a new table lacks any of this.
+
+## What is fixed and what each customer chooses
+
+Decided by the owner on 29 November 2026.
+
+**Fixed for every customer:**
+
+| Rule | Why |
+| --- | --- |
+| Every customer has its own web address under a Nitasi domain (needs P0-12), for example `demo-clinic.nitasi.sa` | It is how the core knows the tenant before sign-in |
+| An account belongs to one tenant. A doctor who works for two unrelated customers has two accounts | A shared account spans two customers, so neither could choose it alone. It would need one sign-in system across customers, and a stolen account would then reach several of them |
+
+An account works in every facility of its own tenant. A customer's own corporate sign-in can be
+connected to its tenant; that is designed in P1-02.
+
+**Chosen by each customer at setup:**
+
+| Choice | Options | Default | Changing it later |
+| --- | --- | --- | --- |
+| How a hospital group is set up | One tenant with its hospitals as facilities, so a patient has one record across the group. Or one tenant for each hospital: stronger separation, but no shared record and separate accounts | One tenant | Joining or splitting tenants is a data migration. Not built |
+| Database | Shared with other customers, or dedicated | Shared for small clinics, dedicated for hospitals | Possible: a copy of the tenant's rows and a change in the catalogue. The tool is not built |
+| Database server, for a dedicated database | Its own PostgreSQL server, or a server shared with other dedicated databases | Its own server in production | Possible with a short stop: the database is moved and the catalogue changed. Not built |
+| Web address | The Nitasi address alone, or the customer's own domain as well | The Nitasi address alone | Easy: one more row in the catalogue, and a certificate |
+
+- The choices are options of the command that creates a tenant (step 8 of the build order). Setup
+  screens come with the setup playbook (P6-10).
+- Every release is tested on a shared and on a dedicated database anyway, so the first two choices
+  add no code. The server choice means that backup and restore are built and rehearsed for both
+  kinds of server (P1-29, P1-33).
+- What each option gives is under [Dedicated and shared compared](#dedicated-and-shared-compared)
+  and [Known limits](#known-limits). A customer should see both before choosing.
+- Only its own server lets one customer be restored to a point in time by itself or hold its own
+  key, and only then are its database credentials separate by more than a permission setting.
+- The prices of the options are the owner's to set.
+
+## How one request reaches its data
+
+1. The gateway passes the request on with the address the user typed.
+2. The core looks the address up in the catalogue and learns the tenant.
+3. The core checks the sign-in token: it must be validly signed and name the same tenant.
+4. The core binds the tenant for the length of the request.
+5. When code asks for the database, the core picks the connection pool of that tenant's
+   database. With no tenant bound there is no connection.
+6. The first statement of the transaction tells PostgreSQL the tenant.
+7. PostgreSQL returns and accepts only that tenant's rows.
+
+## The barriers
+
+| # | Barrier | What it stops |
+| --- | --- | --- |
+| 1 | Routing. The tenant chooses the database, and each database has its own login | One customer's request reaching another customer's database |
+| 2 | Row-level security in every database, forced on every table | Code that forgets to filter by tenant. A routing mistake: in the wrong database no row matches the tenant, and a write is refused |
+| 3 | Fail closed. No tenant, no connection | Background work or a new thread that runs without a tenant |
+| 4 | Checks in the pipeline: a structure test and isolation tests | A new table, key, view, function or grant that weakens barriers 1 to 3 |
+
+A tenant in a dedicated database stands behind barriers 1 and 2. Tenants in a shared database
+are kept apart from each other by barrier 2 alone. Both barriers follow the binding, so a wrong
+binding defeats both. See [Known limits](#known-limits).
+
+## Finding the tenant
+
+- Each tenant has its own web address. The catalogue maps addresses to tenants.
+- **Before sign-in** the address chooses the tenant, and the core serves only what the sign-in
+  page needs: the customer's display name, logo and languages. These are kept in the catalogue,
+  so no tenant database is read before sign-in.
+- **After sign-in** the tenant comes from the signed token. A token names exactly one tenant.
+- The address and the token must name the same tenant. If they differ, the request is refused and
+  a security event is recorded.
+- The core never takes the tenant from a header, a query parameter or the request body, because
+  a client can set those. The address is taken only as the cell's own gateway reports it.
+
+| Case | Answer |
+| --- | --- |
+| Unknown address | 404, with no detail |
+| Token and address name different tenants | 403, and a security event |
+| Tenant suspended or closed | 403 |
+| The tenant's database is unreachable or at the wrong version | 503 for that tenant only |
+
+Sign-in itself is P1-02. P1-01 builds the address lookup and the place where the token check plugs
+in. Until P1-02 is merged, the core offers no address that returns a tenant's data.
+
+There is no user who sees all tenants. Support access by Nitasi staff to a customer's data has to
+be designed with permissions and emergency access (P1-04): asked for, limited in time, and written
+to that customer's audit log.
+
+## Carrying the tenant inside the core
+
+- The binding is held in a Java scoped value (a final feature since Java 25). It has no setter, and
+  it disappears when the work ends.
+- Java lets a scoped value be bound again for the code further down. So the `tenancy` module
+  keeps the value private and refuses a second binding while one is in force. No code can switch
+  tenant in the middle of a request or a transaction.
+- The binding does not follow work onto another thread or into a thread pool. Such work has no
+  tenant and fails closed, which is the safe direction.
+- Only these places may bind a tenant, and a build rule keeps it so:
+
+  | Place | Where the tenant comes from |
+  | --- | --- |
+  | Web request after sign-in | The token, checked against the address |
+  | Event consumer | The event's envelope |
+  | Workflow activity | The workflow's input |
+  | Scheduled job | A runner that runs the job once for each tenant, each in its own transaction |
+  | Tests | The test |
+
+- There is no query across tenants. Work for all tenants is a loop over tenants.
+- Each signed-in session also works in one facility at a time. P1-01 builds the facility and
+  department data and its lookup. Choosing the working facility arrives with sign-in and the app
+  shell (P1-02, P1-21).
+
+**Connections that have no binding.** These are the only ones, and none is open to module code:
+
+| Connection | Role | What it may touch |
+| --- | --- | --- |
+| The check of each tenant database when the core first connects | The core's role | PostgreSQL's own system tables and the migration history. No tenant table |
+| Health check | The catalogue's reader | The catalogue and the state of the pools. It does not query tenant databases |
+| Migration step | The owner role, which the running core never holds | Tables. A change to rows runs once for each tenant, with that tenant set |
+| Creating a tenant | The owner role | The `tenant` table, with the new tenant set |
+| Event relay | Decided in P1-07 | The outbox only |
+
+## What the database enforces
+
+Every table that holds customer data follows one pattern:
+
+```sql
+create table department (
+    tenant_id   uuid not null references tenant (id),
+    id          uuid not null default uuidv7(),
+    facility_id uuid not null,
+    code        text not null,
+    -- names in Arabic and English, kind, parent, active
+    primary key (tenant_id, id),
+    unique (tenant_id, facility_id, code),
+    foreign key (tenant_id, facility_id) references facility (tenant_id, id)
+);
+alter table department enable row level security;
+alter table department force row level security;
+create policy tenant_isolation on department
+    using      (tenant_id = current_setting('nitasi.tenant_id')::uuid)
+    with check (tenant_id = current_setting('nitasi.tenant_id')::uuid);
+grant select, insert, update on department to nitasi_core;
+```
+
+### Tables
+
+| # | Rule | Why |
+| --- | --- | --- |
+| T1 | `tenant_id` on every table with customer data, never empty | The policy needs it |
+| T2 | It refers to the database's own `tenant` table, which the core's role can only read. The key is enforced | A database refuses rows for a tenant it does not hold, so a routing mistake cannot write into the wrong database |
+| T3 | The primary key is `(tenant_id, id)`. IDs are version 7 UUIDs | Rows can move between databases without clashing. An ID reveals no count; it does contain its creation time |
+| T4 | Every unique constraint, unique index and exclusion constraint includes `tenant_id` | These are checked across all tenants. Without it, a "duplicate" or "conflict" error tells one tenant what another holds |
+| T5 | Every foreign key to a tenant table includes `tenant_id`, and is enforced and validated | Foreign keys are checked across all tenants. Without it, a row can point at another tenant's row |
+| T6 | Row-level security is enabled **and forced**. The one policy above applies to every role | Unforced, the table's owner sees every row |
+| T7 | Any other policy is an exception. It names one role and is listed in the structure test with its reason | Policies add up. One written for "everyone" opens the table to the core's role |
+| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only | A partition does not take over its parent's security. Read directly, it shows every tenant |
+| T9 | The `tenant` table is the one exception to T1 and T3: its policy compares its own `id` | It is what the other tables refer to |
+| T10 | A table that is the same for every tenant, such as a code set or the migration history, is on a short allow-list with a reason. The core's role can at most read it | Everything else must follow the pattern |
+
+### Roles
+
+| # | Rule | Why |
+| --- | --- | --- |
+| R1 | The owner role owns the tables and runs migrations. It is not a superuser and cannot bypass row-level security. The running core never holds its credential | Forced security then binds the owner too |
+| R2 | The core's role is not a superuser, cannot bypass row-level security, owns nothing, is not a member of the owner role, and cannot create, alter or truncate anything, temporary tables included | Each of these is a way round the policy |
+| R3 | Rights are granted table by table to one group role, `nitasi_core`, which cannot log in. Never "all tables", never by default | A blanket grant reaches partitions and anything added later |
+| R4 | Each database has its own login role, a member of `nitasi_core`. Only that database's own roles may connect to it | By default every role may connect to every database on a server |
+| R5 | No tenant is preset on a role, a database or a connection | A preset tenant makes every statement succeed with no transaction and no binding |
+| R6 | When the core first connects to a database it checks R2, R4 and R5 for its own role there. If the check fails it does not serve that database | These are settings, and a setting can be wrong |
+| R7 | The tenant is set for one transaction only (`set_config(..., true)`), as the transaction's first statement | The setting is gone when the transaction ends, and it stays correct behind a connection pooler |
+| R8 | Tenant data is read and written only inside a transaction | Outside one, the setting does not last from one statement to the next |
+
+### Not allowed
+
+The structure test fails the build on any of these in a tenant database:
+
+- A view without `security_invoker`, or a `security definer` function. Either runs as its owner.
+- A materialized view. PostgreSQL cannot put row-level security on one.
+- A sequence or identity column that the core's role can use. It counts across tenants. Numbers
+  that people see, such as a file number, come from a counter row that belongs to the tenant.
+- Large objects.
+- Anything that outlives a transaction on a connection: a temporary table, a cursor held open
+  after commit, or a setting made for the session.
+
+### What module code has to live with
+
+- **Indexes.** Under the policy PostgreSQL uses an index only for comparisons it trusts not to
+  leak: equal, less than, greater than. Pattern match, full-text match, JSON containment and range
+  overlap run after the tenant filter, row by row. A query must narrow by equality or by range
+  first. Full-text search cannot use its index at all this way, so P1-20 has to solve it: by a
+  reviewed search function that is a listed exception, or by a separate search engine.
+- **Bulk loads** use `insert`. PostgreSQL refuses `COPY` into a table with a policy.
+- **Migrations that change rows** run once for each tenant in the database, with that tenant set.
+  A helper does the loop. Nothing switches the force off.
+
+### Tried on PostgreSQL 18.7
+
+Run on the local development database on 29 November 2026, in scratch databases that were removed
+afterwards. A second, independent session repeated and extended the tests. The code steps turn
+each line into a permanent test.
+
+**What holds:**
+
+| Tried | Result |
+| --- | --- |
+| Core's role reads with no tenant: never set, or after a transaction ended; empty and filled tables | The statement fails with an error |
+| As tenant A: read, update or delete tenant B's rows | Sees none, changes none |
+| As tenant A: insert a row for B, or move a row to B | Refused |
+| Tenant set for one transaction; then the next statement | Fails: the setting is gone |
+| A row for a tenant that the database does not hold (T2) | Refused |
+| Core's role: truncate, create a table, drop the policy, switch security off | All refused |
+| Core's role granted the parent only, reads a partition directly (T8) | Refused |
+| Core's role creates a temporary table after the right is withdrawn (R2) | Refused |
+| Owner, security forced: read or change rows with no tenant; `row_security = off`; a dump | All fail. With the tenant set, the owner sees that tenant only |
+| A second policy that names the relay's role (T7) | The relay reads all; the core's role still sees its tenant only |
+| Lookup by equality with the policy in place | Uses the index that starts with the tenant ID |
+
+**What leaks when a rule is broken:**
+
+| Broken rule | Tried | Result |
+| --- | --- | --- |
+| T4 | Unique on national ID alone; A inserts an ID that B holds | "Duplicate" error, so A learns that B has this patient |
+| T4 | Booking constraint without the tenant; A books a room number and time that B holds | "Conflict" error |
+| T5 | Foreign key on ID alone | A links its row to B's patient |
+| T5 | Foreign key marked `not enforced` | A row for a tenant the database does not hold is accepted |
+| T6 | Table owner reads, security not forced | Sees every tenant |
+| T7 | A second policy written for everyone | The core's role reads every tenant, with no tenant set |
+| T8 | Core's role granted a partition, reads it directly | Sees every tenant, with no tenant set |
+| R2 | Core's role is only a member of the owner role | It switches the force off and reads every tenant |
+| R2 | Temporary table made as A, then read as B on the same connection | B reads A's rows |
+| R5 | A tenant preset on the role, or passed as a connection option | Reads succeed with no transaction and no binding |
+| R7 | Tenant set for the session | Still set after the transaction |
+| Not allowed | View or `security definer` function owned by a superuser | Shows every tenant |
+| Not allowed | Materialized view built as A | B reads A's rows |
+| Indexes | Full-text match and prefix match on 100,000 rows, with the policy | Whole-table scan. Without the policy both used an index |
+
+The core's role can set a different tenant by itself. That is how the design works, and it is the
+reason for [Known limits](#known-limits) 2 and 3.
+
+## Where data lives
+
+**The catalogue** (one in each cell, no patient data):
+
+| Table | Holds |
+| --- | --- |
+| Tenant | ID, short name used in the address, status, the database it lives in, and what the sign-in page shows: display name in Arabic and English, logo, languages |
+| Database | Dedicated or shared, its address, and the **name** of its credential |
+| Address | Web address and the tenant it belongs to |
+
+The catalogue holds no password. It names a credential, and the secret comes from the secrets
+store (P1-30), or from environment variables on a developer machine and in the pipeline. A
+dedicated database accepts one tenant only, and the catalogue enforces that. The running core can
+only read the catalogue; the command that creates a tenant writes to it.
+
+The core reads the catalogue at start and refreshes it about once a minute. If the catalogue is
+down, tenants already known keep working and an alert is raised. A suspension then waits until the
+catalogue is back: a hospital that keeps working matters more than a suspension that is prompt.
+
+**Each tenant database** gets these tables in P1-01:
+
+| Table | Holds |
+| --- | --- |
+| Tenant | ID and legal names in Arabic and English |
+| Facility | Code, names in Arabic and English, time zone, active or not |
+| Department | Facility, code, names in Arabic and English, kind, optional parent department, active or not |
+
+- Tenant status: being set up, active, suspended, closed. Only an active tenant is served.
+- Facilities and departments are switched off, never deleted, because records refer to them.
+- A department belongs to one facility. A central laboratory that serves several branches is a
+  department of one facility that takes orders from the others.
+- The list of department kinds (ward, outpatient clinic, emergency, pharmacy, laboratory, imaging,
+  administration) is a proposal for the clinical advisors to confirm.
+- Numbers that an authority issues to a site, such as a licence number, belong to the country pack
+  (P1-13), not to these tables.
+- `outbox_event` gains `tenant_id` and the pattern.
+- A tenant is created by a command that an operator runs, with the customer's setup choices.
+  Screens come with the setup playbook (P6-10).
+
+## Changing the databases (migrations)
+
+- There are two sets of migrations: one for the catalogue, one for tenant databases. Every tenant
+  database, dedicated or shared, runs the same set.
+- The running core cannot change tables and no longer migrates at start. A separate step migrates
+  every database with the owner role, before a new version of the core takes traffic. This
+  changes how the core starts on a developer machine, in the tests and in the image check.
+- Forced security binds the owner too. A migration that changes rows sets each tenant in turn.
+- Each migration must work with the previous version of the core (P1-25 checks this), so a release
+  can stop part-way without an outage.
+- If one database fails to migrate, the release stops. The databases already migrated keep working.
+- When the core first connects to a database it checks the version there. If it is too old, that
+  tenant is not served and an alert is raised. Other tenants are unaffected.
+- A new tenant database is made by running the same set from the start.
+
+## Everything outside the database
+
+The same rule holds for every other store: **the tenant is part of every key, and it comes from the
+binding, never from the request.** Each task below applies it.
+
+| Store | Rule | Task |
+| --- | --- | --- |
+| Events | Every event carries the tenant. A consumer binds the tenant from it. The relay must read every tenant's events in a database: either it loops over tenants as the core's role, or it gets its own role and a policy on that one table under T7 | P1-07, P1-08 |
+| Workflows | The workflow's input carries the tenant, and its ID starts with it | P1-09 |
+| Files | The path starts with the tenant. A download link is issued only after a database check | P1-18 |
+| Search | See "Indexes" above. A separate search engine must keep tenants apart too | P1-20 |
+| Audit log | Each entry carries the tenant and is kept in that tenant's database | P1-05 |
+| Sign-in | A token names exactly one tenant. How Keycloak is laid out to guarantee that | P1-02 |
+| Logs and traces | The tenant's ID on every line and span. Never patient data | P1-34 |
+| Backups | A dedicated database's backups are its own. A shared database is backed up as a whole. A dump needs its own role, because the owner's is refused | P1-33 |
+| Satellite services | Each message to the integration hub, AI gateway, real-time, analytics or imaging service carries the tenant, and each service keeps tenants apart in its own store | With each service |
+| Cache | Keys start with the tenant | When a cache is first used |
+
+## Dedicated and shared compared
+
+| | Dedicated (default for hospitals) | Shared (default for small clinics) |
+| --- | --- | --- |
+| Barriers between customers | Its own database and login, and row-level security | Row-level security |
+| Restore to a point in time | That customer alone, if it has its own PostgreSQL server. PostgreSQL restores a whole server, never one database | The whole shared database. One customer's data is copied back from a restored copy, by hand |
+| Customer holds its own key | Possible, with its own server | Not possible |
+| A heavy user slows others | No, with its own server | Possible. Limited by time limits on statements |
+| Leaving | The database and its backups are deleted | Its rows are deleted. They stay in backups until those expire |
+| Cost | A database for each customer | Lowest for each clinic |
+
+A clinic that outgrows the shared database moves to a dedicated one. Because the tables are the
+same, that is a copy of its rows and a change in the catalogue. The tool for it is not part of
+P1-01.
+
+## Known limits
+
+1. **One database barrier in a shared database.** There, row-level security is the only barrier
+   between customers. The tests, the role check and the security review (P6-05) guard it.
+2. **A wrong binding.** Routing and row-level security both follow the tenant that the core bound.
+   If the core binds the wrong tenant, for example through a fault in the token check, the request
+   acts as that tenant. This is why binding is allowed in five places only and cannot be changed
+   once made.
+3. **Injected SQL.** The core sets the tenant itself. Code that could run SQL of an attacker's
+   choosing as the core could therefore choose another tenant in the same database. In a dedicated
+   database the damage stops at that customer. In a shared database it reaches every customer in it.
+   The defences are queries that always pass values as parameters, the code analysis that already
+   blocks merges, the security review (P6-05) and the penetration test.
+4. **The core holds every database's login.** Whoever takes over the core process reaches them
+   all. Running one core for each hospital would remove this. It is not built, but the design
+   allows it: an on-premise installation is exactly that.
+5. **Roles that pass the policy on purpose.** A dump role, and a relay role if P1-07 chooses one,
+   read every tenant in a database. Each is listed, does one job, and never serves a request.
+6. **People with direct database access** are outside this design. Their access is limited and
+   recorded by the infrastructure (P1-29, P1-30).
+7. **A fault in PostgreSQL's row-level security** would affect a shared database. Security updates
+   are applied by the image and dependency pipelines.
+
+## How far it scales and what it costs to replace
+
+The design adds no new product or library. It uses PostgreSQL, Spring and Java features that are
+already in the build.
+
+| Part | How far it scales | Cost to replace |
+| --- | --- | --- |
+| Row-level security | Lookups by equality or range cost one more indexed comparison. Pattern, full-text, JSON and overlap matches cannot use an index under it (see "Indexes"), which limits search inside PostgreSQL | Medium: weeks. All tables follow one pattern that one test checks, so the pattern can be changed mechanically |
+| A database for each hospital, routed by the core | Each core instance keeps one connection pool for each database, set so that an idle pool shrinks to nothing. Estimate: hundreds of databases in a cell before a connection pooler in front of PostgreSQL, or a split of the core, is needed. To be measured (P1-28) | Low to medium: about a week. Routing is one component |
+| Shared database | Limited by its size and by PostgreSQL's single writer. Before that, a second shared database is added; the catalogue already allows many. The number of clinics in each is set by measurement | Low: moving a tenant is a copy of rows |
+| Catalogue | A few rows for each tenant, read into memory | Low: days |
+| Scoped value | No practical limit | Low: days to move to another way of carrying the tenant |
+
+## Alternatives considered
+
+| Alternative | Why not |
+| --- | --- |
+| One shared database for everyone | Cheapest, but one barrier for hospitals too, and no restore or key for a single hospital |
+| A database for every tenant, clinics included | Strongest, but as a rule for everyone it means hundreds of small databases to pay for and run. Offered as a setup choice instead |
+| A PostgreSQL schema for each tenant | Every migration runs once for each schema inside one database, and switching schema by setting is easier to get wrong than a policy that the database checks on every row |
+| Filtering by tenant in application code only | One forgotten filter is a leak, and nothing in the database stops it |
+| The tenant in a request header | A client can set it |
+| One core for each hospital | Removes limit 4, at the cost of running a core for each customer. Kept possible |
+
+## Tests that prove it
+
+**Structure test.** After the migrations run, it reads the database's own list of tables,
+partitions, keys, constraints, indexes, policies, views, functions, sequences and grants. It fails
+on anything that breaks rules T1 to T10, R1 to R5 or the "Not allowed" list. A new table cannot
+merge without isolation. Planted bad objects prove the test can fail, as the scanner checks
+already do.
+
+**Isolation tests**, against a shared database with two synthetic tenants and a dedicated database
+with a third, always as the core's own role:
+
+- Each line of the two tables under [Tried on PostgreSQL 18.7](#tried-on-postgresql-187).
+- No tenant bound: no connection.
+- A second binding while one is in force: refused.
+- Work handed to another thread: no tenant, so no connection.
+- One connection reused by two tenants in turn: the second finds nothing of the first.
+- Many requests at once for different tenants: each sees only its own rows.
+- A dedicated tenant deliberately routed to another's database: reads find nothing, writes are
+  refused.
+- Unknown address, token for another tenant, suspended tenant: refused as in the table above.
+- A role that breaks R2, R4 or R5: the core refuses the database.
+
+Other modules reuse the same two-tenant setup, so each module's own tests run under two tenants.
+
+## Build order
+
+Each step is one pull request with its own tests. P1-01 is done when step 9 has merged.
+
+| Step | What it delivers |
+| --- | --- |
+| 1 | The owner role, the group role and a login role in development and in the pipeline. Migrations become a separate step that runs as the owner; the core stops migrating at start and checks its own role. Development and the pipeline get a catalogue, a shared and a dedicated database |
+| 2 | The table pattern: the `tenant` table in tenant databases, `outbox_event` brought under the pattern, and the structure test with its planted bad objects. The rules for new tables go into `CLAUDE.md` |
+| 3 | The `tenancy` module: tenant ID, the binding and its refusal of a second one, the build rule on who may bind, and the catalogue with its own migrations |
+| 4 | The migration step takes its list of databases from the catalogue, and the version check |
+| 5 | Routing: a pool for each database, no tenant no connection, the tenant set at the start of each transaction, the check of each database (R6), and health from the catalogue |
+| 6 | The facility and department tables, their lookup for other modules, and their change events |
+| 7 | Finding the tenant from the address, the refusals, and the place where sign-in plugs in |
+| 8 | The command that creates a tenant with its setup choices, and synthetic tenants for development: two clinics in a shared database and one hospital in a dedicated one |
+| 9 | The full isolation tests from end to end, and the two-tenant setup that other modules reuse |
+
+## Not part of P1-01
+
+- Sign-in (P1-02), and permissions inside a tenant (P1-04).
+- Moving a tenant between databases or servers, joining or splitting tenants, and deleting a
+  tenant that leaves.
+- Keys held by the customer, and one core for each hospital.
+- Setup screens (P6-10), and switching modules on for each customer.
+- Rooms, beds and working hours (P2-06 and phase 4).
