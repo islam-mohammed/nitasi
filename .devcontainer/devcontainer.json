@@ -12,7 +12,7 @@
   // The same tool versions as the pipeline: Temurin Java 25 and Node 26.
   "features": {
     "ghcr.io/devcontainers/features/java:1": { "version": "25", "jdkDistro": "tem" },
-    "ghcr.io/devcontainers/features/node:1": { "version": "26" },
+    "ghcr.io/devcontainers/features/node:2": { "version": "26" },
     "ghcr.io/devcontainers/features/github-cli:1": {},
     "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
   },
