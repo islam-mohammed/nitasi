@@ -138,17 +138,28 @@ jobs:
         working-directory: web
         run: npm sbom --package-lock-only --omit=dev --sbom-format cyclonedx > ../out/npm.cdx.json
 
-      - name: Start the core against a database and require that it is ready
+      # As in production: the image migrates the databases as the owner role, then the core starts
+      # as its own role, which cannot change tables and is checked by the core before it serves.
+      - name: Migrate a database with the image, start the core and require that it is ready
         if: matrix.image == 'core'
+        env:
+          # A throwaway database that exists only for this job. Not a secret.
+          PASSWORD: ci-only-not-a-secret
+          DB: jdbc:postgresql://localhost:5432
         run: |
           docker load --input "$RUNNER_TEMP/amd64.tar"
-          # A throwaway database that exists only for this job. Not a secret.
           docker run --detach --name db --network host \
-            -e POSTGRES_DB=nitasi -e POSTGRES_USER=nitasi -e POSTGRES_PASSWORD=ci-only-not-a-secret postgres:18
+            -e POSTGRES_DB=nitasi -e POSTGRES_USER=nitasi -e POSTGRES_PASSWORD="$PASSWORD" postgres:18
           timeout 90 sh -c 'until docker exec db pg_isready -h 127.0.0.1 -U nitasi -d nitasi; do sleep 2; done'
+          docker exec -i -e NITASI_DEV_ROLE_PASSWORD="$PASSWORD" db \
+            psql -v ON_ERROR_STOP=1 -U nitasi -d nitasi < database/dev-setup.sql
+          docker run --rm --network host --read-only --tmpfs /tmp --cap-drop ALL \
+            -e NITASI_MIGRATE_DB_URLS="$DB/nitasi_shared_01,$DB/nitasi_dedicated_01" \
+            -e NITASI_MIGRATE_DB_USER=nitasi_owner -e NITASI_MIGRATE_DB_PASSWORD="$PASSWORD" \
+            nitasi/core:amd64 migrate
           docker run --detach --name app --network host --read-only --tmpfs /tmp --cap-drop ALL \
-            -e NITASI_DB_URL=jdbc:postgresql://localhost:5432/nitasi \
-            -e NITASI_DB_USER=nitasi -e NITASI_DB_PASSWORD=ci-only-not-a-secret nitasi/core:amd64
+            -e NITASI_DB_URL="$DB/nitasi_shared_01" \
+            -e NITASI_DB_USER=nitasi_core_shared_01 -e NITASI_DB_PASSWORD="$PASSWORD" nitasi/core:amd64
           if ! timeout 120 sh -c 'until curl -fsS http://localhost:8080/actuator/health/readiness | grep -q UP; do sleep 2; done'; then
             docker logs app
             exit 1

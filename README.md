@@ -58,8 +58,9 @@ You need Java 25, Node.js 26 and Docker.
 # 1. Start the local services (PostgreSQL, Kafka, Keycloak, Temporal, file storage)
 docker compose up -d --wait
 
-# 2. Run the core service (http://localhost:8080/actuator/health)
+# 2. Migrate the local databases, then run the core service (http://localhost:8080/actuator/health)
 cd core
+./gradlew migrate -Plocal
 SPRING_PROFILES_ACTIVE=local ./gradlew bootRun
 
 # 3. Run the web application (http://localhost:5173)
@@ -73,7 +74,7 @@ npm run dev
 | Command | What it checks | Needs a database |
 | --- | --- | --- |
 | `cd core && ./gradlew check` | Compiles, unit tests, module boundaries | No |
-| `cd core && ./gradlew integrationTest` | Starts the service against PostgreSQL and runs the migrations | Yes |
+| `cd core && ./gradlew integrationTest -Plocal` | Migrates the databases, then starts the service against PostgreSQL as its own role and checks the database roles | Yes |
 | `cd web && npm run lint` | Code rules | No |
 | `cd web && npm run typecheck` | Types | No |
 | `cd web && npm test` | Screens behave correctly in Arabic and English | No |
@@ -92,7 +93,7 @@ The architecture document lists ten checks. This table shows which exist today.
 | Build and unit tests | In place |
 | Module-boundary tests | In place |
 | Integration tests with a real PostgreSQL | In place |
-| Migration check | In place (migrations run inside the integration tests) |
+| Migration check | In place (the migration step runs before the integration tests, and from the image before it starts) |
 | Arabic and English interface tests | In place (first tests) |
 | Integration tests with the event bus | Not yet: arrives with the outbox relay |
 | Contract tests | Not yet: arrives with the first API |

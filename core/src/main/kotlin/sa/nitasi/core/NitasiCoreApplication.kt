@@ -2,6 +2,7 @@ package sa.nitasi.core
 
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
+import sa.nitasi.migrate.runMigrationStep
 
 /**
  * The Nitasi core: one deployable service made of modules.
@@ -13,6 +14,14 @@ import org.springframework.boot.runApplication
 @SpringBootApplication
 class NitasiCoreApplication
 
+/**
+ * Starts the core, or with `migrate` as the first argument runs the migration step instead
+ * (see [runMigrationStep]). The same image does both, so what was tested is what migrates.
+ */
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "migrate") {
+        runMigrationStep(args.drop(1).toTypedArray())
+        return
+    }
     runApplication<NitasiCoreApplication>(*args)
 }

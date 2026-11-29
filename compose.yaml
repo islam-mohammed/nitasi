@@ -10,14 +10,23 @@ services:
   postgres:
     image: postgres:18
     environment:
+      # The superuser, for setting up and inspecting only. The core never uses it.
       POSTGRES_DB: nitasi
       POSTGRES_USER: nitasi
-      # Matches core/src/main/resources/application-local.yaml.
       POSTGRES_PASSWORD: nitasi-local-only
+      # The password of the roles that database/dev-setup.sql creates. It matches
+      # core/src/main/resources/application-local.yaml and `./gradlew -Plocal`.
+      NITASI_DEV_ROLE_PASSWORD: nitasi-local-only
+    volumes:
+      # Runs once, when the database is first created. See docs/local-development.md to run it
+      # on a database that already exists.
+      - ./database/dev-setup.sql:/docker-entrypoint-initdb.d/10-nitasi-dev-setup.sql:ro
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nitasi -d nitasi"]
+      # Over TCP: while the setup script runs, PostgreSQL listens on its socket only, so this
+      # reports healthy only once the setup has finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nitasi -d nitasi_shared_01"]
       interval: 5s
       timeout: 5s
       retries: 20

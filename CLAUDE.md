@@ -60,8 +60,9 @@ merge.
 ```sh
 # Core (Kotlin, Spring Boot)
 cd core
-./gradlew check              # compile, unit tests, module boundaries; no database needed
-./gradlew integrationTest    # needs PostgreSQL and the NITASI_DB_* variables
+./gradlew check                      # compile, unit tests, module boundaries; no database needed
+./gradlew migrate -Plocal            # migrate the local databases as the owner role
+./gradlew integrationTest -Plocal    # migrates first; needs the local PostgreSQL
 SPRING_PROFILES_ACTIVE=local ./gradlew bootRun
 
 # Web (React, TypeScript)
@@ -86,6 +87,10 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
   `outbox_event` table in the same transaction as its data change.
 - Database changes are Flyway migrations in `core/src/main/resources/db/migration`. Never edit a
   migration that has merged; add a new one.
+- Migrations run in a separate step as the owner role (`migrate`). The running core logs in as
+  its own role, cannot change tables, and refuses to start if that role could get round the
+  protection between customers (`docs/tenancy.md`, rules R1 to R5). Never give the core the
+  owner's or a superuser's login to make something work.
 - Tests that need a database carry `@Tag("integration")`. Everything else must run with no
   database and no network.
 - Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
