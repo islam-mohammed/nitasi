@@ -78,9 +78,25 @@ jobs:
           compileKotlin
 
       - name: Analyse and report
+        id: analyse
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+
+      # A clean result means nothing if the compilation went unseen.
+      - name: Require that Kotlin was really analysed
+        if: matrix.language == 'java-kotlin'
+        env:
+          REPORT: ${{ steps.analyse.outputs.sarif-output }}/java.sarif
+        run: |
+          lines="$(jq '[.runs[].properties.metricResults[]?
+            | select((.ruleId // .rule.id) == "java/summary/lines-of-code-kotlin")
+            | .value] | add // 0' "$REPORT")"
+          echo "Lines of Kotlin analysed: $lines"
+          if [ "$lines" -lt 1 ]; then
+            echo "::error::CodeQL reported no Kotlin code"
+            exit 1
+          fi
 
   secrets:
     name: Secret detection
