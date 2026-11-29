@@ -50,7 +50,7 @@ These are off on purpose. Each one would be wrong today and right later.
 - **Required approvals (`required_approving_review_count: 0`).** GitHub does not let anyone approve
   their own pull request. With one human on the repository, requiring an approval would make it
   impossible for the owner to merge their own work — see #5, which the owner wrote. The owner's
-  click on **Merge** is the first of the two approvals, exactly as `README.md` describes it. Raise
+  merge, clicked or asked of Claude, is the first of the two approvals (`CLAUDE.md`). Raise
   this to `1` on the day a second human can review.
 - **Code owner review (`require_code_owner_review: false`).** `.github/CODEOWNERS` currently names
   only the owner, so turning this on would deadlock in the same way. This is the switch that will
