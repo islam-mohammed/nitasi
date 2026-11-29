@@ -1,0 +1,17 @@
+# Exceptions to the container image scan. The scan fails on a high or critical
+# vulnerability that has a fix. Each exception needs a comment with the reason and an end date.
+#
+# ignore:
+#   # Why it cannot affect Nitasi. Remove by 2027-01-31.
+#   - vulnerability: CVE-0000-00000
+#     package:
+#       name: example
+ignore:
+  # Approved by the owner on 29 November 2026. Remove by 31 December 2026, or sooner, as soon
+  # as Tomcat 11.0.30 is released. It concerns Tomcat clustering secured with TLS 1.3 and a
+  # pre-shared key; the application configures no clustering. No fixed release existed.
+  # It covers 11.0.29 only, so it stops applying when Tomcat changes.
+  - vulnerability: CVE-2026-133325
+    package:
+      name: tomcat-embed-core
+      version: 11.0.29

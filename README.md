@@ -97,7 +97,7 @@ The architecture document lists ten checks. This table shows which exist today.
 | Integration tests with the event bus | Not yet: arrives with the outbox relay |
 | Contract tests | Not yet: arrives with the first API |
 | Gateway conformance (NPHIES, ZATCA) | Not yet: arrives with the integration hub |
-| Security scans | In place: code analysis, secrets, dependencies and licences. Container image scanning arrives with the images |
+| Security scans | In place: code analysis, secrets, dependencies and licences. Container images are scanned by [the image pipeline](docs/container-images.md) |
 | AI evaluation and speed check | Not yet: arrive with the AI gateway and the first screens |
 
 ## How a change ships
