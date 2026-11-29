@@ -1,0 +1,23 @@
+# Licences a dependency may carry, one SPDX identifier per line. Anything else fails the
+# "Dependencies and licences" check. Adding a line is a legal decision: say why in the pull
+# request, and have the owner approve it. No legal adviser has reviewed this list yet.
+
+# Permissive: keep the notice, no obligation on our own code.
+Apache-2.0
+MIT
+ISC
+BSD-2-Clause
+BSD-3-Clause
+BlueOak-1.0.0
+0BSD
+
+# Public domain dedication.
+CC0-1.0
+
+# Attribution licence for data. Today: the browser support tables used to build the web app.
+CC-BY-4.0
+
+# Weak copyleft: changes to the library's own files must be published under the same licence.
+# Today: JUnit (tests only), Logback (shipped), lightningcss (web build only).
+EPL-2.0
+MPL-2.0

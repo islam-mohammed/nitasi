@@ -1,0 +1,13 @@
+# Exceptions to the "Dependencies and licences" check. There are none. Every entry needs a
+# reason, and a vulnerability exception also needs an end date, so that it is looked at again.
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# effectiveUntil = 2027-01-31
+# reason = "Why this cannot affect Nitasi, and what will remove the exception."
+#
+# [[PackageOverrides]]
+# name = "group:artifact"
+# ecosystem = "Maven"
+# license.override = ["MIT"]
+# reason = "Where the licence was checked, and which of the offered licences we take."
