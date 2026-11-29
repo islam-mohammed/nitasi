@@ -28,11 +28,13 @@ ruleset, so the file does not carry it.
   - `Code analysis (java-kotlin)`, `Code analysis (javascript-typescript)` and
     `Code analysis (actions)`
   - `Secret detection` and `Dependencies and licences`
+  - `Image (core)` and `Image (web)`, which build, start and scan the container images
 - **CodeQL must report, and report nothing serious.** A pull request waits for CodeQL results
   and cannot merge with a CodeQL error or a high or critical security finding.
 - **A new advisory stops every merge.** If a vulnerability is published for a dependency in
-  use, `Dependencies and licences` fails on every pull request until the dependency is updated
-  or an exception is approved. See [the security scans](../../docs/security-scans.md).
+  use, `Dependencies and licences` or an image check fails on every pull request until the cause is
+  updated or an exception is approved. See [the security scans](../../docs/security-scans.md)
+  and [the container images](../../docs/container-images.md).
 - **Renaming a job means changing this file.** A required check that no job reports leaves
   every pull request waiting.
 - **A pull request must be up to date with `main` before it merges**

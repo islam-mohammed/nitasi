@@ -37,7 +37,9 @@
           { "context": "Code analysis (javascript-typescript)", "integration_id": 15368 },
           { "context": "Code analysis (actions)", "integration_id": 15368 },
           { "context": "Secret detection", "integration_id": 15368 },
-          { "context": "Dependencies and licences", "integration_id": 15368 }
+          { "context": "Dependencies and licences", "integration_id": 15368 },
+          { "context": "Image (core)", "integration_id": 15368 },
+          { "context": "Image (web)", "integration_id": 15368 }
         ]
       }
     },
