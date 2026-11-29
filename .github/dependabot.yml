@@ -41,3 +41,9 @@ updates:
     directories: ["/", "/.devcontainer"]
     schedule:
       interval: weekly
+
+  # The base images of our own container images.
+  - package-ecosystem: docker
+    directories: ["/core", "/web"]
+    schedule:
+      interval: weekly

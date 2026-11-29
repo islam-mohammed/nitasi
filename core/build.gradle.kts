@@ -10,6 +10,10 @@ plugins {
 group = "sa.nitasi"
 version = "0.1.0-SNAPSHOT"
 
+// Tomcat 11.0.27, which Spring Boot 4.2.0 brings, has critical vulnerabilities. Remove this once
+// Spring Boot brings 11.0.29 or later.
+extra["tomcat.version"] = "11.0.29"
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)

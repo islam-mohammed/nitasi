@@ -1,0 +1,4 @@
+# Only the built jar goes into the build.
+*
+!build/libs/*.jar
+build/libs/*-plain.jar

@@ -82,7 +82,8 @@ installed at a customer's site.
 
 ## Not covered yet
 
-- Container images. They are scanned when the pipeline starts building them.
+Container images are scanned separately; see [container-images.md](container-images.md).
+
 - Gradle build plugins, and the images in `compose.yaml` and the dev container.
 - Scans of a running system, and the independent penetration test before go-live.
 
