@@ -40,10 +40,21 @@ jobs:
           --health-timeout 5s
           --health-retries 20
 
+    # The roles and databases come from database/dev-setup.sql, run below. All passwords belong
+    # to a throwaway database that exists only for this job. Not secrets.
     env:
-      NITASI_DB_URL: jdbc:postgresql://localhost:5432/nitasi
-      NITASI_DB_USER: nitasi
+      # The core, as its own login role for the shared database.
+      NITASI_DB_URL: jdbc:postgresql://localhost:5432/nitasi_shared_01
+      NITASI_DB_USER: nitasi_core_shared_01
       NITASI_DB_PASSWORD: ci-only-not-a-secret
+      # The migration step, as the owner role.
+      NITASI_MIGRATE_DB_URLS: jdbc:postgresql://localhost:5432/nitasi_shared_01,jdbc:postgresql://localhost:5432/nitasi_dedicated_01
+      NITASI_MIGRATE_DB_USER: nitasi_owner
+      NITASI_MIGRATE_DB_PASSWORD: ci-only-not-a-secret
+      # The superuser, which tests use only to plant and remove faults.
+      NITASI_TEST_ADMIN_DB_URL: jdbc:postgresql://localhost:5432/nitasi
+      NITASI_TEST_ADMIN_DB_USER: nitasi
+      NITASI_TEST_ADMIN_DB_PASSWORD: ci-only-not-a-secret
 
     steps:
       - name: Check out the code
@@ -67,7 +78,14 @@ jobs:
       - name: Build, unit tests and module-boundary tests
         run: ./gradlew --no-daemon check
 
-      - name: Integration tests against PostgreSQL (runs the migrations)
+      - name: Create the database roles and databases
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: >-
+          docker exec -i -e NITASI_DEV_ROLE_PASSWORD=ci-only-not-a-secret "$POSTGRES_CONTAINER"
+          psql -v ON_ERROR_STOP=1 -U nitasi -d nitasi < ../database/dev-setup.sql
+
+      - name: Migrate as the owner role, then run the integration tests as the core's role
         run: ./gradlew --no-daemon integrationTest
 
       - name: Keep the test reports when something fails

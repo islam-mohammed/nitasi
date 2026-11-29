@@ -16,7 +16,8 @@ This page is the short version for anyone working in the code.
   never written into a core module.
 - **One cell per country.** Patient data for Saudi Arabia stays in Saudi Arabia.
 - **Customers kept apart.** How one customer's data is separated from another's is designed in
-  [tenancy.md](tenancy.md). It is not built yet.
+  [tenancy.md](tenancy.md). It is built in nine steps; the first, the database roles and a
+  separate migration step, is in place.
 
 ## Technology
 

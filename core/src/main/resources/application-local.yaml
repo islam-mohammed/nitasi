@@ -1,8 +1,11 @@
-# Settings for a developer machine only. They match compose.yaml in the repository root.
-# Activate with SPRING_PROFILES_ACTIVE=local. Never use this profile outside a laptop.
+# Settings for a developer machine only. They match compose.yaml and database/dev-setup.sql in
+# the repository root. Activate with SPRING_PROFILES_ACTIVE=local. Never use this profile outside
+# a laptop. Migrate first with `./gradlew migrate -Plocal`.
 # NITASI_DB_HOST is "postgres" inside the dev container and defaults to localhost elsewhere.
 spring:
   datasource:
-    url: jdbc:postgresql://${NITASI_DB_HOST:localhost}:5432/nitasi
-    username: nitasi
+    # The shared database, as the core's own login role there. Routing to each tenant's
+    # database arrives in step 5 of P1-01.
+    url: jdbc:postgresql://${NITASI_DB_HOST:localhost}:5432/nitasi_shared_01
+    username: nitasi_core_shared_01
     password: nitasi-local-only

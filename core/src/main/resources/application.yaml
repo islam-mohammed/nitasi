@@ -3,6 +3,9 @@ spring:
     name: nitasi-core
   # The database connection always comes from the environment. There are no defaults,
   # so a deployment with a missing setting fails at start instead of connecting somewhere wrong.
+  # The user is the core's own login role for that database (docs/tenancy.md, rules R2 to R5),
+  # never the owner role: the core cannot change tables, and checks its role when it starts.
+  # Migrations run in a separate step (`migrate`), with their own settings.
   datasource:
     url: ${NITASI_DB_URL}
     username: ${NITASI_DB_USER}

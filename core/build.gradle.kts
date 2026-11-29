@@ -41,7 +41,9 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-jdbc")
-    implementation("org.springframework.boot:spring-boot-starter-flyway")
+    // Flyway alone, without Spring Boot's starter: the running core must never migrate at start.
+    // Migrations run in a separate step as the owner role (`migrate`, see sa.nitasi.migrate).
+    implementation("org.flywaydb:flyway-core")
     implementation("org.springframework.modulith:spring-modulith-api")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
 
@@ -67,7 +69,40 @@ tasks.test {
     }
 }
 
-// Tests that need a running PostgreSQL. Run with `./gradlew integrationTest`.
+// `-Plocal` fills in the settings of the local databases that compose.yaml and
+// database/dev-setup.sql create. For a developer machine only. Without it, every setting comes
+// from the environment, as in the pipeline and in production.
+val localDatabases: Map<String, String> = run {
+    val host = System.getenv("NITASI_DB_HOST") ?: "localhost"
+    val password = "nitasi-local-only"
+    mapOf(
+        "NITASI_DB_URL" to "jdbc:postgresql://$host:5432/nitasi_shared_01",
+        "NITASI_DB_USER" to "nitasi_core_shared_01",
+        "NITASI_DB_PASSWORD" to password,
+        "NITASI_MIGRATE_DB_URLS" to listOf("nitasi_shared_01", "nitasi_dedicated_01")
+            .joinToString(",") { "jdbc:postgresql://$host:5432/$it" },
+        "NITASI_MIGRATE_DB_USER" to "nitasi_owner",
+        "NITASI_MIGRATE_DB_PASSWORD" to password,
+        "NITASI_TEST_ADMIN_DB_URL" to "jdbc:postgresql://$host:5432/nitasi",
+        "NITASI_TEST_ADMIN_DB_USER" to "nitasi",
+        "NITASI_TEST_ADMIN_DB_PASSWORD" to password,
+    )
+}
+val useLocalDatabases = providers.gradleProperty("local").isPresent
+
+// The migration step: brings every tenant database to the current version as the owner role.
+// The running core cannot change tables. Needs the NITASI_MIGRATE_DB_* variables, or -Plocal.
+val migrate by tasks.registering(JavaExec::class) {
+    description = "Migrates the tenant databases as the owner role."
+    group = "database"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "sa.nitasi.core.NitasiCoreApplicationKt"
+    args("migrate")
+    if (useLocalDatabases) environment(localDatabases)
+}
+
+// Tests that need a running PostgreSQL. Run with `./gradlew integrationTest`. The databases are
+// migrated first, so the tests always see the current tables.
 tasks.register<Test>("integrationTest") {
     description = "Runs the tests that need a running PostgreSQL database."
     group = "verification"
@@ -76,5 +111,10 @@ tasks.register<Test>("integrationTest") {
     useJUnitPlatform {
         includeTags("integration")
     }
+    dependsOn(migrate)
     shouldRunAfter(tasks.test)
+    // The result depends on a live database, which Gradle cannot see. Never reuse an old one.
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+    if (useLocalDatabases) environment(localDatabases)
 }
