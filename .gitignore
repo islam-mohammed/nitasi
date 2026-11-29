@@ -6,6 +6,7 @@ coverage/
 
 # Tool caches
 .gradle/
+.gradle-home/
 .kotlin/
 node_modules/
 
