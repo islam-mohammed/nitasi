@@ -22,9 +22,19 @@ ruleset, so the file does not carry it.
 ## What `main.json` enforces
 
 - **A pull request is required.** Nothing can be pushed straight to `main`.
-- **The pipeline must pass.** `Core (build, module boundaries, PostgreSQL)` and
-  `Web (lint, types, tests, build)` must both succeed, and both are pinned to GitHub Actions by
-  `integration_id`, so no other app can report a passing check in their place.
+- **The pipeline must pass.** These checks must all succeed, each pinned to GitHub Actions by
+  `integration_id`, so no other app can report a passing check in its place:
+  - `Core (build, module boundaries, PostgreSQL)` and `Web (lint, types, tests, build)`
+  - `Code analysis (java-kotlin)`, `Code analysis (javascript-typescript)` and
+    `Code analysis (actions)`
+  - `Secret detection` and `Dependencies and licences`
+- **CodeQL must report, and report nothing serious.** A pull request waits for CodeQL results
+  and cannot merge with a CodeQL error or a high or critical security finding.
+- **A new advisory stops every merge.** If a vulnerability is published for a dependency in
+  use, `Dependencies and licences` fails on every pull request until the dependency is updated
+  or an exception is approved. See [the security scans](../../docs/security-scans.md).
+- **Renaming a job means changing this file.** A required check that no job reports leaves
+  every pull request waiting.
 - **A pull request must be up to date with `main` before it merges**
   (`strict_required_status_checks_policy`), so what was tested is what lands.
 - **Review threads must be resolved** before a merge.

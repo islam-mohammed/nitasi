@@ -23,7 +23,8 @@ working therefore does not look like a clean result.
 
 ## Whether a failure blocks a merge
 
-Not until the checks are added to the `Protect main` ruleset. See
+It does. All the checks above are required by the `Protect main` ruleset, which also refuses a
+pull request with a CodeQL error or a high or critical security finding. See
 [.github/rulesets](../.github/rulesets/README.md).
 
 ## When a check fails
