@@ -105,6 +105,9 @@ The architecture document lists ten checks. This table shows which exist today.
 3. The owner approves the merge. A clinical advisor also approves any change to a clinical workflow.
 4. Releases are a separate, second approval.
 
+Steps 1 and 2 are enforced by the repository, not by habit; the rules are recorded in
+[.github/rulesets](.github/rulesets/README.md).
+
 ## Rules that do not bend
 
 - No password, key, token or certificate is ever committed, in any file, for any environment.
