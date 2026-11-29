@@ -10,7 +10,10 @@ COPY . .
 RUN npm run build
 
 # This image already runs as a user without privileges (101).
-FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+FROM nginxinc/nginx-unprivileged:stable-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6
+# Fixes that Alpine has published since the base image was made.
+USER root
+RUN apk upgrade --no-cache
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /work/dist/ /usr/share/nginx/html/
 USER 101:101

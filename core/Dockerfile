@@ -8,6 +8,9 @@ COPY build/libs/*.jar app.jar
 RUN java -Djarmode=tools -jar app.jar extract --layers --destination out
 
 FROM eclipse-temurin:25-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89
+# Fixes that Alpine has published since the base image was made. The image is built once and the
+# same bytes are scanned and published.
+RUN apk upgrade --no-cache
 WORKDIR /app
 # Libraries change less often than our code, so they come first and are reused between builds.
 COPY --from=layers /work/out/dependencies/ ./
