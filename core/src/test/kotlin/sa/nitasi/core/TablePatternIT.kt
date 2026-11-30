@@ -39,6 +39,69 @@ class TablePatternIT {
             // Forced row-level security binds the owner too: each tenant is added as itself.
             owner.asTenant(clinicA) { it.addTenant(clinicA, "عيادة تجريبية أ", "Synthetic Clinic A") }
             owner.asTenant(clinicB) { it.addTenant(clinicB, "عيادة تجريبية ب", "Synthetic Clinic B") }
+            // A table that the core may also change and delete from, to show those too. The
+            // outbox allows neither.
+            owner.execute(
+                """
+                create table clinic_note (
+                    tenant_id uuid not null references tenant (id),
+                    id        uuid not null default uuidv7(),
+                    body      text not null,
+                    primary key (tenant_id, id)
+                )
+                """.trimIndent(),
+            )
+            owner.execute("alter table clinic_note enable row level security")
+            owner.execute("alter table clinic_note force row level security")
+            owner.execute(
+                """
+                create policy tenant_isolation on clinic_note
+                    using      (tenant_id = current_setting('nitasi.tenant_id')::uuid)
+                    with check (tenant_id = current_setting('nitasi.tenant_id')::uuid)
+                """.trimIndent(),
+            )
+            owner.execute("grant select, insert, update, delete on clinic_note to nitasi_core")
+        }
+    }
+
+    @Test
+    fun `a tenant cannot change or remove another tenant's rows`() {
+        scratch.asCore { core ->
+            core.asTenant(clinicA) { it.addNote(clinicA, "synthetic note of A") }
+            core.asTenant(clinicB) { it.addNote(clinicB, "synthetic note of B") }
+
+            // Asked to change and then delete every row, the database touches A's only.
+            val changed = core.asTenant(clinicA) { it.update("update clinic_note set body = 'changed by A'") }
+            val removed = core.asTenant(clinicA) { it.update("delete from clinic_note") }
+
+            assertThat(changed).isEqualTo(1)
+            assertThat(removed).isEqualTo(1)
+            core.asTenant(clinicB) {
+                assertThat(it.queryForList("select body from clinic_note", String::class.java))
+                    .containsExactly("synthetic note of B")
+            }
+        }
+    }
+
+    @Test
+    fun `a row cannot be moved to another tenant`() {
+        scratch.asCore { core ->
+            core.asTenant(clinicA) { it.addNote(clinicA, "synthetic note that stays with A") }
+
+            refused("row-level security policy") {
+                core.asTenant(clinicA) { it.update("update clinic_note set tenant_id = ?", clinicB) }
+            }
+            core.asTenant(clinicA) { it.update("delete from clinic_note") }
+        }
+    }
+
+    @Test
+    fun `the core cannot make a large object, which no policy would guard`() {
+        scratch.asCore { core ->
+            refused("permission denied") { core.queryForObject("select lo_create(0)", Long::class.java) }
+            refused("permission denied") {
+                core.queryForObject("select lo_from_bytea(0, 'synthetic'::bytea)", Long::class.java)
+            }
         }
     }
 
@@ -192,6 +255,9 @@ class TablePatternIT {
             )!!
         }
     }
+
+    private fun JdbcTemplate.addNote(tenant: UUID, body: String) =
+        update("insert into clinic_note (tenant_id, body) values (?, ?)", tenant, body)
 
     private fun JdbcTemplate.countEvent(id: UUID): Long =
         queryForObject("select count(*) from outbox_event where id = ?", Long::class.java, id)!!

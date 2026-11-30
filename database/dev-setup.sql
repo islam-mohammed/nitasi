@@ -73,9 +73,22 @@ grant connect on database nitasi_catalogue to nitasi_core_catalogue;
 grant connect on database nitasi_shared_01 to nitasi_core_shared_01;
 grant connect on database nitasi_dedicated_01 to nitasi_core_dedicated_01;
 
--- R5: no tenant is preset on the databases.
+-- R5: nothing is preset on the databases.
 alter database nitasi_catalogue reset all;
 alter database nitasi_shared_01 reset all;
 alter database nitasi_dedicated_01 reset all;
+
+-- R2: no role may create a large object. A large object is not a table, so no policy guards it:
+-- one made while serving one tenant could be read by the same login while serving another.
+-- The right belongs to each database, so it is withdrawn in each one, and in template1, which
+-- every database made later is copied from. Only a superuser can do this.
+\c template1
+revoke execute on function lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea) from public;
+\c nitasi_catalogue
+revoke execute on function lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea) from public;
+\c nitasi_shared_01
+revoke execute on function lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea) from public;
+\c nitasi_dedicated_01
+revoke execute on function lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea) from public;
 
 \echo 'Development roles and databases are ready.'

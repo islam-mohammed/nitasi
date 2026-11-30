@@ -74,13 +74,13 @@ class DatabaseRoleCheckIT {
         Fault("the role can create in the public schema", listOf("grant create on schema public to $core"),
             listOf("revoke create on schema public from $core"), "can create objects: in schema public"),
         Fault("the role can truncate a table", listOf("grant truncate on guarded to $core"),
-            listOf("revoke truncate on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
+            listOf("revoke truncate on guarded from $core"), "a right beyond select, insert, update and delete, or may pass a right on, on: guarded"),
         Fault("the role can add triggers to a table", listOf("grant trigger on guarded to $core"),
-            listOf("revoke trigger on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
+            listOf("revoke trigger on guarded from $core"), "a right beyond select, insert, update and delete, or may pass a right on, on: guarded"),
         Fault("the role can refer to a table from a new one", listOf("grant references on guarded to $core"),
-            listOf("revoke references on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
+            listOf("revoke references on guarded from $core"), "a right beyond select, insert, update and delete, or may pass a right on, on: guarded"),
         Fault("the role can lock and maintain a table", listOf("grant maintain on guarded to $core"),
-            listOf("revoke maintain on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
+            listOf("revoke maintain on guarded from $core"), "a right beyond select, insert, update and delete, or may pass a right on, on: guarded"),
         Fault("the role is not in the core group", listOf("revoke nitasi_core from $core"),
             listOf("grant nitasi_core to $core"), "not a direct member of nitasi_core"),
         Fault("every role may connect to the database", listOf("grant connect on database $database to public"),
@@ -97,7 +97,38 @@ class DatabaseRoleCheckIT {
             listOf("alter database $database set nitasi.tenant_id = '$tenant'"),
             listOf("alter database $database reset nitasi.tenant_id"), "nitasi.tenant_id=$tenant"),
         Fault("a tenant is preset on the connection", emptyList(), emptyList(),
-            "on this connection: nitasi.tenant_id=$tenant", connectionOptions = "-c nitasi.tenant_id=$tenant"),
+            "this connection carries a tenant, or has foreign keys and triggers switched off: nitasi.tenant_id=$tenant",
+            connectionOptions = "-c nitasi.tenant_id=$tenant"),
+        Fault("another setting is preset, here the search path",
+            listOf("alter role $core in database $database set search_path = 'public'"),
+            listOf("alter role $core in database $database reset search_path"),
+            "only time limits and the time zone may be: search_path=public"),
+        // Replica mode switches off every foreign key and trigger for the login.
+        Fault("replica mode is preset",
+            listOf("alter role $core in database $database set session_replication_role = 'replica'"),
+            listOf("alter role $core in database $database reset session_replication_role"),
+            "only time limits and the time zone may be: session_replication_role=replica"),
+        Fault("every role may make temporary tables", listOf("grant temporary on database $database to public"),
+            listOf("revoke temporary on database $database from public"), "every role (PUBLIC) may connect"),
+        // Statistics keep sample values of every tenant's rows.
+        Fault("the role may read a system table kept from ordinary roles",
+            listOf("grant select on pg_statistic to $core"), listOf("revoke select on pg_statistic from $core"),
+            "a right on a system table that ordinary roles lack: pg_statistic"),
+        Fault("the role may read one column of such a system table",
+            listOf("grant select (stavalues1) on pg_statistic to $core"),
+            listOf("revoke select (stavalues1) on pg_statistic from $core"),
+            "a right on a system table that ordinary roles lack: pg_statistic (stavalues1)"),
+        Fault("the role may change a server setting kept from ordinary roles",
+            listOf("grant set on parameter session_replication_role to $core"),
+            listOf("revoke set on parameter session_replication_role from $core"),
+            "may change a server setting that ordinary roles may not: session_replication_role"),
+        Fault("the role can create large objects",
+            listOf("grant execute on function lo_create(oid) to $core"),
+            listOf("revoke execute on function lo_create(oid) from $core"),
+            "the role can create large objects: lo_create(oid)"),
+        Fault("the role may pass a right on to other roles",
+            listOf("grant select on guarded to $core with grant option"), listOf("revoke select on guarded from $core"),
+            "or may pass a right on, on: guarded"),
     )
 
     @BeforeAll
@@ -139,6 +170,51 @@ class DatabaseRoleCheckIT {
         val problems = TestDatabases.admin(database).use { DatabaseRoleCheck.findProblems(it, "nitasi_no_such_role") }
 
         assertThat(problems).anySatisfy { assertThat(it).contains("there is no such role: nitasi_no_such_role") }
+    }
+
+    @Test
+    fun `a time limit may be preset`() {
+        inScratch("alter role $core in database $database set statement_timeout = '30s'")
+        try {
+            assertThat(problemsOfCore()).isEmpty()
+            assertThat(problemsSeenFromOutside()).isEmpty()
+        } finally {
+            inScratch("alter role $core in database $database reset statement_timeout")
+        }
+    }
+
+    @Test
+    fun `a function of our own that only the group may run is accepted`() {
+        inScratch(
+            "create function only_for_the_core() returns int language sql as 'select 1'",
+            "alter function only_for_the_core() owner to $owner",
+            "revoke execute on function only_for_the_core() from public",
+            "grant execute on function only_for_the_core() to nitasi_core",
+        )
+        try {
+            assertThat(problemsOfCore()).isEmpty()
+            assertThat(problemsSeenFromOutside()).isEmpty()
+        } finally {
+            inScratch("drop function only_for_the_core()")
+        }
+    }
+
+    /** A login for another job, such as taking backups, is held to the same rules but stands alone. */
+    @Test
+    fun `a login for another job must not be in the core's group`() {
+        val seenAsAnotherJob = {
+            TestDatabases.admin(database).use { DatabaseRoleCheck.findProblems(it, core, DatabaseRoleCheck.Login.OTHER_JOB) }
+        }
+        assertThat(seenAsAnotherJob()).anySatisfy {
+            assertThat(it).contains("a login for another job stands alone: nitasi_core")
+        }
+
+        inScratch("revoke nitasi_core from $core")
+        try {
+            assertThat(seenAsAnotherJob()).isEmpty()
+        } finally {
+            inScratch("grant nitasi_core to $core")
+        }
     }
 
     /**

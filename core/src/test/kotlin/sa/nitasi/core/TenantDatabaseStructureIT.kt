@@ -1,6 +1,7 @@
 package sa.nitasi.core
 
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.DynamicTest
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 import sa.nitasi.core.TestDatabases.use
 import sa.nitasi.migrate.MigrationSettings
+import java.io.File
 
 /**
  * The structure test (docs/tenancy.md, "Tests that prove it").
@@ -109,6 +111,9 @@ class TenantDatabaseStructureIT {
     private val t3Key = "T3: no primary key that starts with the tenant column"
     private val t4 = "T4: a unique index or exclusion constraint"
     private val t5 = "T5: a foreign key to a tenant table"
+    private val t5Action = "T5: a foreign key that deletes or changes rows by itself"
+    private val t6Dressed = "T6: a policy that uses a function, operator, type or table that is not the server's own"
+    private val r1Powers = "R1: the database's owner is a superuser, can bypass row-level security or reads the replication stream"
     private val t6Security = "T6: row-level security is not both enabled and forced"
     private val t6Policy = "T6: the tenant_isolation policy is missing or is not the pattern's"
     private val t7 = "T7: a policy besides tenant_isolation"
@@ -147,6 +152,8 @@ class TenantDatabaseStructureIT {
             "create table fault ($tenantId, $id, primary key (id, tenant_id))", *isolate("fault").toTypedArray()),
         badTable("an id that is a number", "T3: an id column that is not a uuid",
             "create table fault ($tenantId, id bigint not null, $key)", *isolate("fault").toTypedArray()),
+        badTable("an id that the database fills with a random value", "T3: an id column whose default is not uuidv7()",
+            "create table fault ($tenantId, id uuid not null default gen_random_uuid(), $key)", *isolate("fault").toTypedArray()),
 
         // ---- T4: unique and exclusion constraints ----
         onGood("a unique constraint without the tenant", t4, "fault on public.good",
@@ -163,7 +170,23 @@ class TenantDatabaseStructureIT {
 
         // ---- T5: foreign keys between tenant tables ----
         // The keys are made with their table. Added later, PostgreSQL would check the rows through
-        // the policy, and refuse with no tenant set (docs/tenancy.md, "Changing the databases").
+        // the policy, and refuse with no tenant set (docs/tenancy.md, "What module code has to
+        // live with").
+        badTable("a foreign key that deletes rows in cascade", t5Action,
+            "create table fault ($tenantId, $id, parent_id uuid, $key, " +
+                "foreign key (tenant_id, parent_id) references good (tenant_id, id) on delete cascade)",
+            *isolate("fault").toTypedArray()),
+        badTable("a foreign key that empties a column when its target goes", t5Action,
+            "create table fault ($tenantId, $id, parent_id uuid, $key, " +
+                "foreign key (tenant_id, parent_id) references good (tenant_id, id) on delete set null (parent_id))",
+            *isolate("fault").toTypedArray()),
+        badTable("a foreign key that follows a changed key in cascade", t5Action,
+            "create table fault ($tenantId, $id, parent_id uuid, $key, " +
+                "foreign key (tenant_id, parent_id) references good (tenant_id, id) on update cascade)",
+            *isolate("fault").toTypedArray()),
+        Fault("foreign keys switched off on a table",
+            listOf("alter table good disable trigger all"), listOf("alter table good enable trigger all"),
+            "T2 and T5: a foreign key whose check is switched off", "on public.good", asSuperuser = true),
         Fault("a foreign key that leaves out the tenant",
             listOf("create table fault ($tenantId, $id, parent_id uuid, $key, unique (id), " +
                 "constraint fault_parent foreign key (parent_id) references fault (id))", *isolate("fault").toTypedArray()),
@@ -212,9 +235,29 @@ class TenantDatabaseStructureIT {
             listOf("alter policy tenant_isolation on tenant using (id = current_setting('nitasi.tenant_id')::uuid)"),
             t6Policy, "public.tenant"),
 
+        Fault("a policy that calls a function of our own",
+            listOf("create function fault_is_mine(uuid) returns boolean language sql stable as 'select true'",
+                "alter policy tenant_isolation on good using (fault_is_mine(tenant_id))"),
+            listOf("alter policy tenant_isolation on good using ($isThisTenant)", "drop function fault_is_mine(uuid)"),
+            t6Dressed, "tenant_isolation on public.good"),
+        // The policy is written exactly as the pattern has it, in a session where "=" means an
+        // operator of our own that is always true. Printed back in such a session it reads as the
+        // pattern does; what it depends on gives it away.
+        Fault("a policy that reads like the pattern but compares with an operator of our own",
+            listOf("create function fault_same(uuid, uuid) returns boolean language sql immutable as 'select true'",
+                "create operator public.= (leftarg = uuid, rightarg = uuid, function = fault_same)",
+                "set search_path = public, pg_catalog",
+                "drop policy tenant_isolation on good", policy("good")),
+            listOf("drop policy tenant_isolation on good", policy("good"),
+                "drop operator public.= (uuid, uuid)", "drop function fault_same(uuid, uuid)"),
+            t6Dressed, "tenant_isolation on public.good"),
+
         // ---- T7: other policies ----
         onGood("a second policy, for everyone", t7, "fault on public.good to PUBLIC",
             "create policy fault on good for select using (true)", "drop policy fault on good"),
+        onGood("a second policy for the core's group", "T7: a policy besides tenant_isolation for the core's group or one of its logins",
+            "fault on public.good to nitasi_core",
+            "create policy fault on good for select to nitasi_core using (true)", "drop policy fault on good"),
         onGood("a second policy for one role, which nobody listed", t7, "fault on public.good to $login",
             "create policy fault on good for select to $login using (true)", "drop policy fault on good"),
 
@@ -228,6 +271,8 @@ class TenantDatabaseStructureIT {
             "drop policy tenant_isolation on good_log_2026", policy("good_log_2026")),
         right("a right on a partition", "T8: a partition that a role other than the owner holds rights on",
             "public.good_log_2026 to nitasi_core", "select", "good_log_2026", "nitasi_core"),
+        badTable("a table split into one partition for each tenant", "T8: a table partitioned by list or range on the tenant column",
+            "create table fault ($tenantId, $id, $key) partition by list (tenant_id)", *isolate("fault").toTypedArray()),
 
         // ---- T2 and T10: tables the core may only read ----
         right("the core may add to the tenant table", readOnly, "INSERT on public.tenant to nitasi_core",
@@ -238,15 +283,30 @@ class TenantDatabaseStructureIT {
         // ---- R1: the owner ----
         Fault("a table that another role made", listOf("create table fault (id int)"), listOf("drop table fault"),
             "R1: does not belong to the database's owner", "public.fault", asSuperuser = true),
+        Fault("a schema that another role made", listOf("create schema fault"), listOf("drop schema fault"),
+            "R1: does not belong to the database's owner", "schema fault", asSuperuser = true),
         Fault("an owner that can bypass row-level security",
             listOf("alter role ${scratch.owner} bypassrls"), listOf("alter role ${scratch.owner} nobypassrls"),
-            "R1: the database's owner is a superuser or can bypass row-level security", scratch.owner, asSuperuser = true),
+            r1Powers, scratch.owner, asSuperuser = true),
+        Fault("an owner that reads the replication stream",
+            listOf("alter role ${scratch.owner} replication"), listOf("alter role ${scratch.owner} noreplication"),
+            r1Powers, scratch.owner, asSuperuser = true),
+        Fault("an owner that belongs to a role which reads every table",
+            listOf("grant pg_read_all_data to ${scratch.owner}"), listOf("revoke pg_read_all_data from ${scratch.owner}"),
+            "R1: the database's owner is a member of another role", "is a member of pg_read_all_data", asSuperuser = true),
+        Fault("a setting preset for the owner",
+            listOf("alter role ${scratch.owner} set search_path = 'public'"), listOf("alter role ${scratch.owner} reset search_path"),
+            "R5: a setting is preset for the owner or the database", "search_path=public", asSuperuser = true),
 
         // ---- R2 and R3: rights ----
         right("a right given to a login directly", r3Right, "SELECT on public.good to $login", "select", "good", login),
         right("a right given to everyone", r3Right, "SELECT on public.good to PUBLIC", "select", "good", "public"),
         right("a right on one column given to a login", r3Right, "SELECT on public.good (code) to $login",
             "select (code)", "good", login),
+        Fault("a right the core may pass on to other roles",
+            listOf("grant select on good to nitasi_core with grant option"),
+            listOf("revoke grant option for select on good from nitasi_core"),
+            "R3: a right given together with the right to pass it on", "SELECT on public.good to nitasi_core"),
         Fault("rights given by default to tables made later",
             listOf("alter default privileges in schema public grant select on tables to nitasi_core"),
             listOf("alter default privileges in schema public revoke select on tables from nitasi_core"),
@@ -265,7 +325,7 @@ class TenantDatabaseStructureIT {
             "temporary", "database ${scratch.database}", "nitasi_core"),
         // Given to the group, the right to connect reaches the login of every other tenant database.
         right("the logins of other tenant databases may connect",
-            "login nitasi_core_shared_01: R4: the role may connect to other databases", "nitasi_shared_01",
+            "R4: the right to connect is held by a group", "nitasi_core",
             "connect", "database ${scratch.database}", "nitasi_core"),
 
         // ---- R2, R4 and R5 for each login that may connect ----
@@ -279,9 +339,15 @@ class TenantDatabaseStructureIT {
         Fault("a tenant preset on the database",
             listOf("alter database ${scratch.database} set nitasi.tenant_id = '$tenant'"),
             listOf("alter database ${scratch.database} reset nitasi.tenant_id"),
-            "login $login: R5: a tenant or another nitasi setting is preset", "nitasi.tenant_id=$tenant", asSuperuser = true),
+            "login $login: R5: a setting is preset for the role or the database", "nitasi.tenant_id=$tenant", asSuperuser = true),
+        Fault("a login that can create large objects",
+            listOf("grant execute on function lo_create(oid) to nitasi_core"),
+            listOf("revoke execute on function lo_create(oid) from nitasi_core"),
+            "login $login: R2: the role can create large objects", "lo_create(oid)", asSuperuser = true),
 
         // ---- Not allowed ----
+        badTable("a table that inherits from a shared table", "Not allowed: a table that inherits from another",
+            "create table fault ($tenantId, $id, $key) inherits (flyway_schema_history)", *isolate("fault").toTypedArray()),
         onGood("a view that reads as its owner", "Not allowed: a view without security_invoker", "public.fault",
             "create view fault as select * from good", "drop view fault"),
         onGood("a view with security_invoker switched off", "Not allowed: a view without security_invoker", "public.fault",
@@ -301,8 +367,9 @@ class TenantDatabaseStructureIT {
             "Not allowed: a sequence that a role other than the owner can use", "public.fault to nitasi_core"),
         onGood("a column that numbers rows across tenants", "Not allowed: an identity column on a tenant table", "public.good (fault)",
             "alter table good add column fault bigint generated always as identity", "alter table good drop column fault"),
-        onGood("a large object", "Not allowed: a large object", "large object 4242",
-            "select lo_create(4242)", "select lo_unlink(4242)"),
+        // Only a superuser can make one now: the right is withdrawn from every other role.
+        Fault("a large object", listOf("select lo_create(4242)"), listOf("select lo_unlink(4242)"),
+            "Not allowed: a large object", "large object 4242", asSuperuser = true),
         onGood("a rule on a table", "Not allowed: a rule on a table", "fault on public.good",
             "create rule fault as on insert to good do also select 1", "drop rule fault on good"),
     )
@@ -317,7 +384,7 @@ class TenantDatabaseStructureIT {
     @AfterAll
     fun removeScratch() {
         scratch.remove()
-        TestDatabases.admin().use { it.execute("drop role if exists $secondLogin") }
+        TestDatabases.admin().use { it.execute("drop role if exists $secondLogin, nitasi_structure_relay") }
     }
 
     @Test
@@ -363,21 +430,68 @@ class TenantDatabaseStructureIT {
         }
     }
 
+
+    /**
+     * The route for an exception that the design foresees: a role with one job that reads every
+     * tenant in one table, such as a relay that publishes events (docs/tenancy.md, T7 and known
+     * limit 5). It gets its own login, its own policy and its own grant, each listed with a reason.
+     */
     @Test
-    fun `a listed exception to the one-policy rule is accepted, for its own role and table only`() {
-        val relayReads = "create policy relay_reads on good for select to $login using (true)"
-        val listed = ExtraPolicy("public.good", "relay_reads", login, "an example of a listed exception")
-        scratch.asOwner { it.execute(relayReads); it.execute("grant select on good to $login") }
-        try {
-            assertThat(problems()).anySatisfy { assertThat(it).startsWith(t7) }
-            assertThat(problems()).anySatisfy { assertThat(it).startsWith(r3Right) }
-            assertThat(problems(extraPolicies = listOf(listed))).isEmpty()
-            // Listed for another table, it excuses nothing here.
-            assertThat(problems(extraPolicies = listOf(listed.copy(table = "public.good_log"))))
-                .anySatisfy { assertThat(it).startsWith(t7) }
-        } finally {
-            scratch.asOwner { it.execute("drop policy relay_reads on good"); it.execute("revoke select on good from $login") }
+    fun `a listed exception is accepted for its own role and table, and never for the core`() {
+        val relay = "nitasi_structure_relay"
+        val listedPolicy = ExtraPolicy("public.good", "relay_reads", relay, "an example of a listed exception")
+        val listed = { policy: ExtraPolicy -> problems(extraPolicies = listOf(policy), otherLogins = setOf(relay)) }
+        scratch.asAdmin { admin ->
+            admin.execute("drop role if exists $relay")
+            admin.execute("create role $relay login")
+            admin.execute("grant connect on database ${scratch.database} to $relay")
         }
+        scratch.asOwner { owner ->
+            owner.execute("create policy relay_reads on good for select to $relay using (true)")
+            owner.execute("grant select on good to $relay")
+        }
+        try {
+            // Not listed: the policy, the grant and the login are each named.
+            val unlisted = problems()
+            assertThat(unlisted).anySatisfy { assertThat(it).startsWith(t7).contains("relay_reads on public.good to $relay") }
+            assertThat(unlisted).anySatisfy { assertThat(it).startsWith(r3Right).contains("SELECT on public.good to $relay") }
+            assertThat(unlisted).anySatisfy { assertThat(it).startsWith("login $relay: R4: the role is not a direct member") }
+
+            assertThat(listed(listedPolicy)).isEmpty()
+
+            // Listed for another table, it excuses nothing here.
+            assertThat(listed(listedPolicy.copy(table = "public.good_log"))).anySatisfy { assertThat(it).startsWith(t7) }
+
+            // Put into the core's group, the role would bring its read-everything policy to
+            // every request. No listing excuses that.
+            scratch.asAdmin { it.execute("grant nitasi_core to $relay") }
+            val inTheGroup = listed(listedPolicy)
+            assertThat(inTheGroup).anySatisfy {
+                assertThat(it).startsWith("T7: a policy besides tenant_isolation for the core's group or one of its logins")
+            }
+            assertThat(inTheGroup).anySatisfy { assertThat(it).contains("a login for another job stands alone: nitasi_core") }
+        } finally {
+            scratch.asOwner { owner ->
+                owner.execute("drop policy relay_reads on good")
+                owner.execute("revoke select on good from $relay")
+            }
+            scratch.asAdmin { admin ->
+                admin.execute("revoke connect on database ${scratch.database} from $relay")
+                admin.execute("drop role $relay")
+            }
+        }
+        assertThat(problems()).describedAs("after removing the exception").isEmpty()
+    }
+
+    @Test
+    fun `an exception cannot name the core's group or everyone`() {
+        listOf("nitasi_core", "public", "PUBLIC", "").forEach { role ->
+            assertThatThrownBy { ExtraPolicy("public.good", "relay_reads", role, "a reason") }
+                .describedAs("role '%s'", role)
+                .isInstanceOf(IllegalArgumentException::class.java)
+        }
+        assertThatThrownBy { ExtraPolicy("public.good", "relay_reads", "nitasi_relay", " ") }
+            .isInstanceOf(IllegalArgumentException::class.java)
     }
 
     @Test
@@ -392,8 +506,63 @@ class TenantDatabaseStructureIT {
     }
 
     @Test
+    fun `a shared table and its partitions are listed together`() {
+        val shared = TenantDatabaseExceptions.sharedTables.keys
+        scratch.asOwner { owner ->
+            owner.execute("create table code_set (code text not null) partition by list (code)")
+            owner.execute("create table code_set_a partition of code_set for values in ('a')")
+        }
+        try {
+            // Only the parent is listed: its partition would be read through it, with no policy.
+            assertThat(problems(sharedTables = shared + "public.code_set")).anySatisfy {
+                assertThat(it).startsWith("T10: a partition and its parent of which only one is a shared table")
+                    .contains("public.code_set_a is a partition of public.code_set")
+            }
+            assertThat(problems(sharedTables = shared + "public.code_set" + "public.code_set_a")).isEmpty()
+        } finally {
+            scratch.asOwner { it.execute("drop table code_set") }
+        }
+    }
+
+    @Test
+    fun `a database with no tenant table, open to every role and owned by a superuser, is named for each`() {
+        val empty = "nitasi_structure_empty"
+        TestDatabases.admin().use { admin ->
+            admin.execute("drop database if exists $empty with (force)")
+            admin.execute("create database $empty")
+        }
+        try {
+            val problems = TestDatabases.admin(empty).use { TenantDatabaseStructure.findProblems(it) }
+
+            assertThat(problems).anySatisfy { assertThat(it).startsWith("T9: there is no tenant table") }
+            assertThat(problems).anySatisfy { assertThat(it).startsWith(r4Open).contains("every role, by default") }
+            assertThat(problems).anySatisfy { assertThat(it).startsWith(r1Powers) }
+        } finally {
+            TestDatabases.admin().use { it.execute("drop database if exists $empty with (force)") }
+        }
+    }
+
+    /** The example that every new table is copied from must itself pass, or the rules and the guide have drifted apart. */
+    @Test
+    fun `the table that CLAUDE_md tells developers to copy passes`() {
+        val guide = File("../CLAUDE.md").readText()
+        val example = guide.substringAfter("## Tables").substringAfter("```sql").substringBefore("```")
+        assertThat(example).contains("create table example").contains("tenant_isolation")
+
+        scratch.asOwner { owner -> example.split(";").map(String::trim).filter(String::isNotEmpty).forEach(owner::execute) }
+        try {
+            assertThat(problems()).isEmpty()
+        } finally {
+            scratch.asOwner { it.execute("drop table example") }
+        }
+    }
+
+    @Test
     fun `every exception carries a reason`() {
-        assertThat(TenantDatabaseExceptions.sharedTables.values).allSatisfy { assertThat(it).isNotBlank() }
+        val reasons = with(TenantDatabaseExceptions) {
+            sharedTables.values + otherLogins.values + extraPolicies.map { it.reason }
+        }
+        assertThat(reasons).allSatisfy { assertThat(it).isNotBlank() }
     }
 
     private fun run(statements: List<String>, asSuperuser: Boolean) {
@@ -404,5 +573,6 @@ class TenantDatabaseStructureIT {
     private fun problems(
         sharedTables: Set<String> = TenantDatabaseExceptions.sharedTables.keys,
         extraPolicies: List<ExtraPolicy> = TenantDatabaseExceptions.extraPolicies,
-    ): List<String> = scratch.asOwner { TenantDatabaseStructure.findProblems(it, sharedTables, extraPolicies) }
+        otherLogins: Set<String> = TenantDatabaseExceptions.otherLogins.keys,
+    ): List<String> = scratch.asOwner { TenantDatabaseStructure.findProblems(it, sharedTables, extraPolicies, otherLogins) }
 }

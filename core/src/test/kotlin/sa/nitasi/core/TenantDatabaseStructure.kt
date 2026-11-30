@@ -22,17 +22,25 @@ object TenantDatabaseExceptions {
 
     /** Rule T7: policies besides tenant_isolation. None yet. */
     val extraPolicies: List<ExtraPolicy> = emptyList()
+
+    /**
+     * Logins besides the core's that may connect to a tenant database, each for one job that
+     * never serves a request, such as taking backups (docs/tenancy.md, known limit 5). Role to
+     * reason. They are held to the same rules as the core's login, except that they must not be
+     * in the core's group. None yet.
+     */
+    val otherLogins: Map<String, String> = emptyMap()
 }
 
 /**
- * A policy besides tenant_isolation (rule T7). It is for exactly one role, never for everyone:
- * policies add up, so one written for everyone opens the table to the core's role. The role may
- * also hold rights on that table.
+ * A policy besides tenant_isolation (rule T7). It is for exactly one role, never for everyone
+ * and never for the core: policies add up, so one written for the core's group or for everyone
+ * opens the table to every request. The role may also hold rights on that table.
  */
 data class ExtraPolicy(val table: String, val policy: String, val role: String, val reason: String) {
     init {
-        require(role.isNotBlank() && !role.equals("public", ignoreCase = true)) {
-            "The policy $policy on $table must name one role, not everyone"
+        require(role.isNotBlank() && role.lowercase() !in listOf("public", DatabaseRoleCheck.CORE_GROUP)) {
+            "The policy $policy on $table must name one role that is neither everyone nor the core's group"
         }
         require(reason.isNotBlank()) { "The policy $policy on $table needs a reason" }
     }
@@ -54,6 +62,7 @@ object TenantDatabaseStructure {
         jdbc: JdbcOperations,
         sharedTables: Set<String> = TenantDatabaseExceptions.sharedTables.keys,
         extraPolicies: List<ExtraPolicy> = TenantDatabaseExceptions.extraPolicies,
+        otherLogins: Set<String> = TenantDatabaseExceptions.otherLogins.keys,
     ): List<String> {
         (sharedTables + extraPolicies.flatMap { listOf(it.table, it.policy, it.role) }).forEach {
             require(',' !in it && ';' !in it) { "A name in the exceptions holds a separator: $it" }
@@ -62,6 +71,7 @@ object TenantDatabaseStructure {
             "shared" to sharedTables.joinToString(","),
             "policies" to extraPolicies.joinToString(";") { "${it.policy} on ${it.table} to ${it.role}" },
             "grantees" to extraPolicies.joinToString(";") { "${it.role} on ${it.table}" },
+            "presets" to DatabaseRoleCheck.PRESETS_ALLOWED.joinToString(","),
         )
         val named = NamedParameterJdbcTemplate(jdbc)
         val objects = rules.mapNotNull { rule ->
@@ -69,10 +79,11 @@ object TenantDatabaseStructure {
             if (found.isEmpty()) null else "${rule.id}: ${rule.problem}: ${found.joinToString(", ")}"
         }
         // Rules R2, R4 and R5 are about roles. Every login that may connect is held to them,
-        // whether the core uses it or not.
+        // whether the core uses it or not. One that is not listed is taken for a core login.
         val logins = jdbc.queryForList(LOGINS_THAT_MAY_CONNECT, String::class.java)
         val roles = logins.flatMap { login ->
-            DatabaseRoleCheck.findProblems(jdbc, login).map { "login $login: $it" }
+            val kind = if (login in otherLogins) DatabaseRoleCheck.Login.OTHER_JOB else DatabaseRoleCheck.Login.CORE
+            DatabaseRoleCheck.findProblems(jdbc, login, kind).map { "login $login: $it" }
         }
         return objects + roles
     }
@@ -139,12 +150,12 @@ object TenantDatabaseStructure {
             select datdba as id from pg_database where datname = current_database()
         ),
         granted as (
-            select r.name, r.name as shown, r.relkind, r.relispartition, a.privilege_type,
+            select r.name, r.name as shown, r.relkind, r.relispartition, a.privilege_type, a.is_grantable,
                    case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end as grantee
               from relation r, aclexplode(r.relacl) a
              where a.grantee <> r.relowner
             union all
-            select r.name, format('%s (%I)', r.name, c.attname), r.relkind, r.relispartition, a.privilege_type,
+            select r.name, format('%s (%I)', r.name, c.attname), r.relkind, r.relispartition, a.privilege_type, a.is_grantable,
                    case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end
               from relation r
               join pg_attribute c on c.attrelid = r.oid and c.attnum > 0 and not c.attisdropped,
@@ -214,6 +225,17 @@ object TenantDatabaseStructure {
             """,
         ),
         Rule(
+            "T3", "an id column whose default is not uuidv7()",
+            """
+            select t.name
+              from tenant_table t
+              join pg_attribute a on a.attrelid = t.oid and a.attname = 'id' and not a.attisdropped
+              join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+             where pg_get_expr(d.adbin, d.adrelid) <> 'uuidv7()'
+             order by 1
+            """,
+        ),
+        Rule(
             "T4", "a unique index or exclusion constraint that leaves out the tenant column, or does not compare it with =",
             """
             select format('%s on %s', i.indexrelid::regclass, t.name)
@@ -251,6 +273,32 @@ object TenantDatabaseStructure {
              order by 1
             """,
         ),
+        // When a foreign key deletes or changes rows by itself, PostgreSQL does it as the table's
+        // owner with row-level security off, and any trigger on those rows runs the same way: it
+        // sees every tenant. So a key may only refuse; the code removes the rows itself.
+        Rule(
+            "T5", "a foreign key that deletes or changes rows by itself (cascade, set null, set default); its triggers would run as the owner, outside the policy",
+            """
+            select format('%s on %s', k.conname, src.name)
+              from pg_constraint k
+              join relation src on src.oid = k.conrelid
+             where k.contype = 'f'
+               and (k.confdeltype not in ('a', 'r') or k.confupdtype not in ('a', 'r'))
+             order by 1
+            """,
+        ),
+        Rule(
+            "T2 and T5", "a foreign key whose check is switched off",
+            """
+            select distinct format('%s on %s', coalesce(k.conname, t.tgname), r.name)
+              from pg_trigger t
+              join relation r on r.oid = t.tgrelid
+              left join pg_constraint k on k.oid = t.tgconstraint
+             where t.tgisinternal
+               and t.tgenabled <> 'O'
+             order by 1
+            """,
+        ),
         Rule(
             "T6", "row-level security is not both enabled and forced",
             """
@@ -272,6 +320,33 @@ object TenantDatabaseStructure {
                       and p.polpermissive and p.polcmd = '*' and p.polroles = '{0}'::oid[]
                       and pg_get_expr(p.polqual, p.polrelid) = $POLICY
                       and pg_get_expr(p.polwithcheck, p.polrelid) = $POLICY)
+             order by 1
+            """,
+        ),
+        // The rule above compares the policy as text, and text can be made to look right: an
+        // operator of our own named "=" prints the same. A true pattern policy depends on its
+        // table and on nothing else that is ours, and that cannot be dressed up.
+        Rule(
+            "T6", "a policy that uses a function, operator, type or table that is not the server's own",
+            """
+            select distinct format('%s on %s', p.polname, r.name)
+              from pg_policy p
+              join relation r on r.oid = p.polrelid
+              join pg_depend d on d.classid = 'pg_policy'::regclass and d.objid = p.oid
+             where not (d.refclassid = 'pg_class'::regclass and d.refobjid = p.polrelid)
+             order by 1
+            """,
+        ),
+        Rule(
+            "T7", "a policy besides tenant_isolation for the core's group or one of its logins; it would open the table to every request",
+            """
+            select format('%s on %s to %s', p.polname, r.name, m.id::regrole)
+              from pg_policy p
+              join relation r on r.oid = p.polrelid,
+                   unnest(p.polroles) as m(id)
+             where p.polname <> 'tenant_isolation'
+               and m.id <> 0
+               and pg_has_role(m.id, (select g.oid from pg_roles g where g.rolname = '$CORE_GROUP'), 'MEMBER')
              order by 1
             """,
         ),
@@ -298,6 +373,32 @@ object TenantDatabaseStructure {
              order by 1
             """,
         ),
+        // Every role can read how a table is partitioned. Split by tenant, the bounds would list
+        // the tenants' IDs, and those are what injected SQL would need to pick another tenant.
+        Rule(
+            "T8", "a table partitioned by list or range on the tenant column; its bounds would show tenant IDs to every role",
+            """
+            select t.name
+              from keyed t
+              join pg_partitioned_table pt on pt.partrelid = t.oid
+             where pt.partstrat in ('l', 'r')
+               and exists (select 1 from unnest(pt.partattrs) as a(attnum) where a.attnum = t.key_attnum)
+             order by 1
+            """,
+        ),
+        Rule(
+            "T10", "a partition and its parent of which only one is a shared table; rows read through the parent would skip the policy",
+            """
+            select format('%s is a partition of %s', c.name, p.name)
+              from pg_inherits i
+              join relation c on c.oid = i.inhrelid
+              join relation p on p.oid = i.inhparent
+             where c.relispartition
+               and (exists (select 1 from tenant_table t where t.oid = c.oid))
+                   <> (exists (select 1 from tenant_table t where t.oid = p.oid))
+             order by 1
+            """,
+        ),
         Rule(
             "T10", "listed as a shared table but not in the database",
             """
@@ -320,12 +421,36 @@ object TenantDatabaseStructure {
 
         // ---- Owner and rights: R1 to R4 ----
         Rule(
-            "R1", "the database's owner is a superuser or can bypass row-level security",
+            "R1", "the database's owner is a superuser, can bypass row-level security or reads the replication stream",
             """
             select r.rolname
               from owner o
               join pg_roles r on r.oid = o.id
-             where r.rolsuper or r.rolbypassrls
+             where r.rolsuper or r.rolbypassrls or r.rolreplication
+            """,
+        ),
+        Rule(
+            "R1", "the database's owner is a member of another role, and so holds what that role holds",
+            """
+            select format('%s is a member of %s', me.rolname, r.rolname)
+              from owner o
+              join pg_roles me on me.oid = o.id,
+                   pg_roles r
+             where r.oid <> o.id
+               and r.rolname <> 'pg_database_owner'
+               and pg_has_role(o.id, r.oid, 'MEMBER')
+             order by 1
+            """,
+        ),
+        Rule(
+            "R5", "a setting is preset for the owner or the database; only time limits and the time zone may be",
+            """
+            select setting
+              from owner o, pg_db_role_setting x, unnest(x.setconfig) as setting
+             where x.setrole in (0, o.id)
+               and x.setdatabase in (0, (select oid from pg_database where datname = current_database()))
+               and lower(split_part(setting, '=', 1)) <> all (string_to_array(:presets, ','))
+             order by 1
             """,
         ),
         Rule(
@@ -350,6 +475,15 @@ object TenantDatabaseStructure {
               from granted g
              where g.grantee <> '$CORE_GROUP'
                and format('%s on %s', g.grantee, g.name) <> all (string_to_array(:grantees, ';'))
+             order by 1
+            """,
+        ),
+        Rule(
+            "R3", "a right given together with the right to pass it on",
+            """
+            select distinct format('%s on %s to %s', g.privilege_type, g.shown, g.grantee)
+              from granted g
+             where g.is_grantable
              order by 1
             """,
         ),
@@ -400,7 +534,34 @@ object TenantDatabaseStructure {
             """,
         ),
 
+        Rule(
+            "R4", "the right to connect is held by a group, and so by every login in it; give it to one login",
+            """
+            select g.rolname
+              from pg_database d
+             cross join lateral aclexplode(d.datacl) a
+              join pg_roles g on g.oid = a.grantee
+             where d.datname = current_database()
+               and a.privilege_type = 'CONNECT'
+               and not g.rolcanlogin
+             order by 1
+            """,
+        ),
+
         // ---- Not allowed ----
+        // A table read through its parent is guarded by the parent's policy alone. If the parent
+        // is a shared table, which has none, every tenant's rows come back.
+        Rule(
+            NOT_ALLOWED, "a table that inherits from another, other than a partition",
+            """
+            select format('%s inherits from %s', c.name, p.name)
+              from pg_inherits i
+              join relation c on c.oid = i.inhrelid
+              join relation p on p.oid = i.inhparent
+             where not c.relispartition
+             order by 1
+            """,
+        ),
         Rule(
             NOT_ALLOWED, "a view without security_invoker; it would read as its owner",
             """
