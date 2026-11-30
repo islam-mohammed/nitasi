@@ -159,6 +159,58 @@ grant select, insert, update on example to nitasi_core;
   name from pieces: Tailwind makes CSS only for names it finds written out.
 - Each screen gets a test in Arabic and in English.
 
+## Design Principles
+
+- Design every screen as a top product designer would: elegant, creative, calm, with a healthcare
+  look and feel, never a generic template.
+- Take colours, fonts and spacing from shared tokens, never typed into a screen.
+- Creativity never hides or delays clinical information.
+- Keep status colours for their meaning, and never rely on colour alone.
+- Design in Arabic first, readable in light and dark, usable by keyboard and touch.
+- Give every screen its empty, loading and error states.
+- Never copy another product's design.
+
+## Execution & Layout Constraints
+
+- Layout & Direction: Default to RTL (`dir="rtl"`), mirror navigation and alignment cleanly, and
+  isolate LTR tokens (codes, timestamps, numbers, mixed terms) so punctuation and reading order
+  stay intact.
+- Tokens & Styling: Reference only existing design tokens/theme variables and approved UI
+  primitives; do not hardcode hex colors, raw pixel spacing, or ad-hoc font sizes.
+- Information Hierarchy: Surface critical clinical data, alerts, and primary actions above the
+  fold with clear visual hierarchy and scannable grouping.
+- States & Accessibility: Include distinct loading (skeletons), empty (clear next step), and error
+  (clear reason + recovery/retry action) states; pair every status color with an icon, badge, or
+  text label; ensure visible focus rings and touch-friendly hit targets.
+- Scope: Deliver modular, clean UI code for the requested screen and its states without altering
+  unrelated files or inventing unrequested dependencies.
+
+## Colour scheme
+
+"Nitasi Teal", approved by the owner on 30 November 2026. The values, light and dark, are in
+`web/src/styles.css`, the only place a colour or font is written. Use them by name, as in
+`bg-surface text-muted border-line`; each follows the theme by itself.
+
+| Token | Use |
+| --- | --- |
+| `canvas`, `surface` | The page, and cards and controls on it |
+| `ink`, `muted` | Text, and secondary text |
+| `line`, `field` | Dividers and card edges; edges of controls |
+| `primary`, `on-primary` | Main actions and links; text on a primary fill |
+| `soft`, `on-soft` | A gentle highlight, such as a patient header or a selected row |
+| `critical`, `critical-soft` | Danger to the patient: allergy, critical result |
+| `warning`, `warning-soft` | Needs attention: out of range, expiring |
+| `success`, `success-soft` | Normal, done, accepted |
+| `info`, `info-soft` | A new or neutral notice |
+| `ai`, `ai-soft` | Written by AI and not yet signed, with a dashed edge. Once signed, it looks like any other content |
+
+- The last five are never decoration, and never used without an icon or a word.
+- Tailwind's own colours are removed. Lint refuses an unknown class, a value in square brackets,
+  a colour written in code and an inline style. If no token fits, add one to `styles.css`
+  with a light and a dark value, and say why in the pull request.
+- `designTokens.test.ts` fails when a pair that carries text is hard to read in either theme.
+  Never lower its limits to make a colour pass.
+
 ## Dependencies
 
 - Pin GitHub Actions to a full commit ID, with the version in a comment.

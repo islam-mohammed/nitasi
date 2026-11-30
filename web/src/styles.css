@@ -1,10 +1,15 @@
 /*
- * Styling is Tailwind CSS, written as classes in the components. This file holds only what every
- * screen shares: the Tailwind import, the design tokens (@theme) and a few base rules. The design
- * tokens and shared components come with the design system (P1-22).
+ * Styling is Tailwind CSS, written as classes in the components. This file is the only place
+ * where a colour or a font is written. It holds the Tailwind import, the design tokens and a few
+ * base rules. Shared components come with the design system (P1-22).
+ *
+ * The colours are "Nitasi Teal", approved by the owner on 30 November 2026. Each has a light value
+ * (in @theme) and a dark value (below). `designTokens.test.ts` checks that every pair that carries
+ * text is readable in both.
  *
  * Arabic is the default and reads right to left, so layout uses logical classes only: ms- and me-,
- * ps- and pe-, text-start and text-end, never left or right. `npm run lint` enforces it.
+ * ps- and pe-, text-start and text-end, never left or right. `npm run lint` enforces that, and
+ * refuses colours and sizes written by hand.
  */
 @import 'tailwindcss';
 
@@ -12,13 +17,86 @@
    some of them wrong on purpose, so they are not read. */
 @source not './**/*.test.{ts,tsx}';
 
-@theme {
+@theme static {
+  /* Tailwind's own colours are removed: bg-red-500 does not exist here. Only these do. */
+  --color-*: initial;
+
+  /* Page, cards, text and lines. */
+  --color-canvas: #f5f9f9;
+  --color-surface: #ffffff;
+  --color-ink: #142226;
+  --color-muted: #506368;
+  --color-line: #dce7e8; /* dividers and card edges */
+  --color-field: #71868b; /* edges of controls, which must be seen */
+
+  /* The brand: actions and links, and a soft highlight. */
+  --color-primary: #0f6e6f;
+  --color-on-primary: #ffffff;
+  --color-soft: #ddf3ef;
+  --color-on-soft: #0b5456;
+
+  /*
+   * Colours with a meaning. They mark a clinical or system state and nothing else, and always
+   * come with an icon or a word, never alone. Each has a text colour and its background.
+   */
+  --color-critical: #b42318; /* danger to the patient */
+  --color-critical-soft: #fef1f0;
+  --color-warning: #93440a; /* needs attention */
+  --color-warning-soft: #fff6e5;
+  --color-success: #0a6b3f; /* normal, done */
+  --color-success-soft: #eaf8f0;
+  --color-info: #1657b8; /* new or neutral notice */
+  --color-info-soft: #edf4ff;
+  --color-ai: #4f46a8; /* written by AI, not yet signed */
+  --color-ai-soft: #f1f0fd;
+
   --font-sans: system-ui, 'Segoe UI', Tahoma, sans-serif;
+
+  /* The line height for Arabic text, which needs more room than Latin text. */
+  --leading-body: 1.6;
 }
 
 @layer base {
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-canvas: #0b1517;
+      --color-surface: #132124;
+      --color-ink: #e7f0f0;
+      --color-muted: #9db2b6;
+      --color-line: #24383c;
+      --color-field: #5f7a80;
+
+      --color-primary: #4fc6ba;
+      --color-on-primary: #04211f;
+      --color-soft: #143b3a;
+      --color-on-soft: #a6e5dd;
+
+      --color-critical: #ff9c94;
+      --color-critical-soft: #3a1715;
+      --color-warning: #f9c25c;
+      --color-warning-soft: #36270c;
+      --color-success: #6fdba4;
+      --color-success-soft: #0e3022;
+      --color-info: #9cc0ff;
+      --color-info-soft: #14284a;
+      --color-ai: #bdb8fa;
+      --color-ai-soft: #241f4a;
+    }
+  }
+
   :root {
     color-scheme: light dark;
-    line-height: 1.6;
+    line-height: var(--leading-body);
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  /* One focus ring everywhere, so keyboard users can always see where they are. */
+  :focus-visible {
+    outline: 3px solid var(--color-primary);
+    outline-offset: 2px;
   }
 }
