@@ -202,7 +202,7 @@ grant select, insert, update on department to nitasi_core;
 | # | Rule | Why |
 | --- | --- | --- |
 | R1 | The owner role owns the tables and runs migrations. It is not a superuser and cannot bypass row-level security. The running core never holds its credential | Forced security then binds the owner too |
-| R2 | The core's role is not a superuser, cannot bypass row-level security, owns nothing, is not a member of the owner role, and cannot create, alter or truncate anything, temporary tables included | Each of these is a way round the policy |
+| R2 | The core's role is not a superuser, cannot bypass row-level security or read the replication stream, and owns nothing. It is a member of `nitasi_core` and of no other role, and `nitasi_core` holds table rights and nothing else. It may run no function that the server keeps from ordinary roles, and cannot create, alter or truncate anything, temporary tables included | Each of these is a way round the policy. Membership lends whatever the other role holds, such as the right to read files on the server |
 | R3 | Rights are granted table by table to one group role, `nitasi_core`, which cannot log in. Never "all tables", never by default | A blanket grant reaches partitions and anything added later |
 | R4 | Each database has its own login role, a member of `nitasi_core`. Only that database's own roles may connect to it | By default every role may connect to every database on a server |
 | R5 | No tenant is preset on a role, a database or a connection | A preset tenant makes every statement succeed with no transaction and no binding |
@@ -214,8 +214,9 @@ grant select, insert, update on department to nitasi_core;
 
 The structure test fails the build on any of these in a tenant database:
 
-- A view without `security_invoker`, or a `security definer` function. Either runs as its owner.
-- A materialized view. PostgreSQL cannot put row-level security on one.
+- A view without `security_invoker`, a `security definer` function, or a rule on a table. Each
+  acts as its owner.
+- A materialized view or a foreign table. PostgreSQL cannot put row-level security on either.
 - A sequence or identity column that the core's role can use. It counts across tenants. Numbers
   that people see, such as a file number, come from a counter row that belongs to the tenant.
 - Large objects.
@@ -232,6 +233,12 @@ The structure test fails the build on any of these in a tenant database:
 - **Bulk loads** use `insert`. PostgreSQL refuses `COPY` into a table with a policy.
 - **Migrations that change rows** run once for each tenant in the database, with that tenant set.
   A helper does the loop. Nothing switches the force off.
+- **A foreign key is made together with its table.** Added later to a table that holds rows,
+  PostgreSQL checks the existing rows through the policy. With no tenant set the migration fails.
+  With a tenant set it checks that tenant's rows only, and still records the key as validated for
+  all of them. Check constraints, not-null and unique indexes are not affected: they read every
+  row. Tried on PostgreSQL 18.7 on 30 November 2026. How a migration may add a foreign key to a
+  table that holds rows is an open point for the owner; until it is settled, no migration does.
 
 ### Tried on PostgreSQL 18.7
 
@@ -417,7 +424,9 @@ already in the build.
 partitions, keys, constraints, indexes, policies, views, functions, sequences and grants. It fails
 on anything that breaks rules T1 to T10, R1 to R5 or the "Not allowed" list. A new table cannot
 merge without isolation. Planted bad objects prove the test can fail, as the scanner checks
-already do.
+already do. It is `TenantDatabaseStructureIT`; its rules are in `TenantDatabaseStructure`, and the
+exceptions it accepts, each with a reason, in `TenantDatabaseExceptions`. `TablePatternIT` shows
+the pattern at work on the real tables, with two synthetic clinics in one database.
 
 **Isolation tests**, against a shared database with two synthetic tenants and a dedicated database
 with a third, always as the core's own role:
@@ -437,7 +446,8 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 
 ## Build order
 
-Each step is one pull request with its own tests. P1-01 is done when step 9 has merged.
+Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
+and 2 are built.
 
 | Step | What it delivers |
 | --- | --- |

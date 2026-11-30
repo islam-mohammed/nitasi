@@ -36,13 +36,13 @@ select format('create role %I', name)
 \gexec
 
 -- R1: the owner is not a superuser and cannot bypass row-level security.
-alter role nitasi_owner login nosuperuser nobypassrls nocreatedb nocreaterole password :'password';
+alter role nitasi_owner login nosuperuser nobypassrls nocreatedb nocreaterole noreplication password :'password';
 -- R3: the group that every grant goes to cannot log in.
-alter role nitasi_core nologin nosuperuser nobypassrls nocreatedb nocreaterole;
+alter role nitasi_core nologin nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
 -- R2 and R4: one login for each database, a member of nitasi_core and of nothing else.
-alter role nitasi_core_catalogue login nosuperuser nobypassrls nocreatedb nocreaterole password :'password';
-alter role nitasi_core_shared_01 login nosuperuser nobypassrls nocreatedb nocreaterole password :'password';
-alter role nitasi_core_dedicated_01 login nosuperuser nobypassrls nocreatedb nocreaterole password :'password';
+alter role nitasi_core_catalogue login nosuperuser nobypassrls nocreatedb nocreaterole noreplication password :'password';
+alter role nitasi_core_shared_01 login nosuperuser nobypassrls nocreatedb nocreaterole noreplication password :'password';
+alter role nitasi_core_dedicated_01 login nosuperuser nobypassrls nocreatedb nocreaterole noreplication password :'password';
 
 grant nitasi_core to nitasi_core_catalogue, nitasi_core_shared_01, nitasi_core_dedicated_01;
 

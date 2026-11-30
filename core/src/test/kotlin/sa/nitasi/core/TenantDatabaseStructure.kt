@@ -1,0 +1,470 @@
+package sa.nitasi.core
+
+import org.springframework.jdbc.core.JdbcOperations
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+
+/**
+ * What a tenant database may hold besides tables that follow the pattern in docs/tenancy.md.
+ *
+ * Every entry is a hole in the rule "each table keeps tenants apart", made on purpose. Add one
+ * only with a reason that a reviewer can check, and never to make a table pass.
+ */
+object TenantDatabaseExceptions {
+
+    /**
+     * Rule T10: tables that are the same for every tenant. They have no tenant column, and the
+     * core's role can at most read them. Name (with its schema) to reason.
+     */
+    val sharedTables: Map<String, String> = mapOf(
+        "public.flyway_schema_history" to
+            "Flyway's own record of which migrations ran. It holds no customer data.",
+    )
+
+    /** Rule T7: policies besides tenant_isolation. None yet. */
+    val extraPolicies: List<ExtraPolicy> = emptyList()
+}
+
+/**
+ * A policy besides tenant_isolation (rule T7). It is for exactly one role, never for everyone:
+ * policies add up, so one written for everyone opens the table to the core's role. The role may
+ * also hold rights on that table.
+ */
+data class ExtraPolicy(val table: String, val policy: String, val role: String, val reason: String) {
+    init {
+        require(role.isNotBlank() && !role.equals("public", ignoreCase = true)) {
+            "The policy $policy on $table must name one role, not everyone"
+        }
+        require(reason.isNotBlank()) { "The policy $policy on $table needs a reason" }
+    }
+}
+
+/**
+ * The structure test's rules (docs/tenancy.md, "Tests that prove it"). After the migrations have
+ * run, they read the database's own lists of tables, partitions, keys, constraints, indexes,
+ * policies, views, functions, sequences and grants, and name everything that breaks rules T1 to
+ * T10, R1 to R5 or the "Not allowed" list. A new table cannot merge without isolation.
+ *
+ * Any role may run them; the database's lists are open to read. `TenantDatabaseStructureIT`
+ * runs them against the migrated databases, and plants faults to prove that each rule can fail.
+ */
+object TenantDatabaseStructure {
+
+    /** Every broken rule in the current database; empty if none. */
+    fun findProblems(
+        jdbc: JdbcOperations,
+        sharedTables: Set<String> = TenantDatabaseExceptions.sharedTables.keys,
+        extraPolicies: List<ExtraPolicy> = TenantDatabaseExceptions.extraPolicies,
+    ): List<String> {
+        (sharedTables + extraPolicies.flatMap { listOf(it.table, it.policy, it.role) }).forEach {
+            require(',' !in it && ';' !in it) { "A name in the exceptions holds a separator: $it" }
+        }
+        val parameters = mapOf(
+            "shared" to sharedTables.joinToString(","),
+            "policies" to extraPolicies.joinToString(";") { "${it.policy} on ${it.table} to ${it.role}" },
+            "grantees" to extraPolicies.joinToString(";") { "${it.role} on ${it.table}" },
+        )
+        val named = NamedParameterJdbcTemplate(jdbc)
+        val objects = rules.mapNotNull { rule ->
+            val found = named.queryForList(rule.query, parameters, String::class.java)
+            if (found.isEmpty()) null else "${rule.id}: ${rule.problem}: ${found.joinToString(", ")}"
+        }
+        // Rules R2, R4 and R5 are about roles. Every login that may connect is held to them,
+        // whether the core uses it or not.
+        val logins = jdbc.queryForList(LOGINS_THAT_MAY_CONNECT, String::class.java)
+        val roles = logins.flatMap { login ->
+            DatabaseRoleCheck.findProblems(jdbc, login).map { "login $login: $it" }
+        }
+        return objects + roles
+    }
+
+    private class Rule(val id: String, val problem: String, select: String) {
+        val query = PRELUDE + select
+    }
+
+    /** The table that every other table refers to (rules T2 and T9). */
+    private const val TENANT = "public.tenant"
+
+    private const val CORE_GROUP = DatabaseRoleCheck.CORE_GROUP
+
+    private const val NOT_ALLOWED = "Not allowed"
+
+    /** A schema that is ours, not the server's. Expects the schema as `n`. */
+    private const val OUR_SCHEMA =
+        "n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_(toast|temp)'"
+
+    /** The pattern's policy, as PostgreSQL stores it. `%s` is the tenant column. */
+    private const val POLICY = "format('(%s = (current_setting(''nitasi.tenant_id''::text))::uuid)', t.key_column)"
+
+    private const val LOGINS_THAT_MAY_CONNECT = """
+        select r.rolname
+          from pg_roles r
+         where r.rolcanlogin
+           and not r.rolsuper
+           and r.oid <> (select datdba from pg_database where datname = current_database())
+           and has_database_privilege(r.oid, current_database(), 'CONNECT')
+         order by 1
+    """
+
+    /**
+     * Names used by every rule:
+     * - `relation`: everything in our schemas (tables, partitions, indexes, views, sequences);
+     * - `tenant_table`: each table and partition that must follow the pattern, with the name of
+     *   its tenant column (`tenant_id`, or `id` on the tenant table itself);
+     * - `keyed`: the same, with that column's number;
+     * - `owner`: the database's owner;
+     * - `granted`: every right held by a role other than the owner, on a relation or a column.
+     */
+    private const val PRELUDE = """
+        with relation as (
+            select c.oid, format('%I.%I', n.nspname, c.relname) as name, c.relkind, c.relispartition,
+                   c.relowner, c.relacl, c.relrowsecurity, c.relforcerowsecurity, c.reloptions
+              from pg_class c
+              join pg_namespace n on n.oid = c.relnamespace
+             where $OUR_SCHEMA
+        ),
+        tenant_table as (
+            select r.*, case when r.name = '$TENANT' then 'id' else 'tenant_id' end as key_column
+              from relation r
+             where r.relkind in ('r', 'p')
+               and r.name <> all (string_to_array(:shared, ','))
+        ),
+        keyed as (
+            select t.*,
+                   (select a.attnum
+                      from pg_attribute a
+                     where a.attrelid = t.oid and a.attname = t.key_column and not a.attisdropped) as key_attnum
+              from tenant_table t
+        ),
+        owner as (
+            select datdba as id from pg_database where datname = current_database()
+        ),
+        granted as (
+            select r.name, r.name as shown, r.relkind, r.relispartition, a.privilege_type,
+                   case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end as grantee
+              from relation r, aclexplode(r.relacl) a
+             where a.grantee <> r.relowner
+            union all
+            select r.name, format('%s (%I)', r.name, c.attname), r.relkind, r.relispartition, a.privilege_type,
+                   case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end
+              from relation r
+              join pg_attribute c on c.attrelid = r.oid and c.attnum > 0 and not c.attisdropped,
+                   aclexplode(c.attacl) a
+             where a.grantee <> r.relowner
+        )
+    """
+
+    private val rules = listOf(
+        // ---- Tables: T1 to T10 ----
+        Rule(
+            "T9", "there is no tenant table",
+            "select '$TENANT' where to_regclass('$TENANT') is null",
+        ),
+        Rule(
+            "T1", "no tenant column (tenant_id; id on the tenant table) that is a uuid and never empty",
+            """
+            select t.name
+              from keyed t
+             where not exists (
+                   select 1
+                     from pg_attribute a
+                     join pg_constraint k on k.conrelid = a.attrelid and k.contype = 'n'
+                                         and k.conkey = array[a.attnum] and k.convalidated
+                    where a.attrelid = t.oid and a.attnum = t.key_attnum
+                      and a.atttypid = 'uuid'::regtype and a.attnotnull)
+             order by 1
+            """,
+        ),
+        Rule(
+            "T2", "tenant_id does not refer to the tenant table by an enforced, validated foreign key",
+            """
+            select t.name
+              from keyed t
+             where t.key_column = 'tenant_id'
+               and not exists (
+                   select 1
+                     from pg_constraint k
+                    where k.conrelid = t.oid and k.contype = 'f' and k.conenforced and k.convalidated
+                      and k.confrelid = to_regclass('$TENANT')
+                      and k.conkey = array[t.key_attnum]
+                      and k.confkey = array[(select a.attnum from pg_attribute a
+                                              where a.attrelid = k.confrelid and a.attname = 'id')])
+             order by 1
+            """,
+        ),
+        Rule(
+            "T3", "no primary key that starts with the tenant column",
+            """
+            select t.name
+              from keyed t
+             where not exists (
+                   select 1
+                     from pg_constraint k
+                    where k.conrelid = t.oid and k.contype = 'p' and k.conkey[1] = t.key_attnum)
+             order by 1
+            """,
+        ),
+        Rule(
+            "T3", "an id column that is not a uuid",
+            """
+            select t.name
+              from tenant_table t
+              join pg_attribute a on a.attrelid = t.oid and a.attname = 'id' and not a.attisdropped
+             where a.atttypid <> 'uuid'::regtype
+             order by 1
+            """,
+        ),
+        Rule(
+            "T4", "a unique index or exclusion constraint that leaves out the tenant column, or does not compare it with =",
+            """
+            select format('%s on %s', i.indexrelid::regclass, t.name)
+              from keyed t
+              join pg_index i on i.indrelid = t.oid
+             where (i.indisunique or i.indisexclusion)
+               and not exists (
+                   select 1
+                     from unnest(i.indkey) with ordinality as col(attnum, position)
+                    where col.position <= i.indnkeyatts
+                      and col.attnum = t.key_attnum
+                      and not exists (
+                          select 1
+                            from pg_constraint k
+                           where k.conindid = i.indexrelid and k.conrelid = t.oid
+                             and k.conexclop is not null
+                             and k.conexclop[col.position::int] <> 'pg_catalog.=(uuid,uuid)'::regoperator))
+             order by 1
+            """,
+        ),
+        Rule(
+            "T5", "a foreign key to a tenant table that does not carry the tenant column on both sides, or is not enforced and validated",
+            """
+            select format('%s on %s', k.conname, src.name)
+              from pg_constraint k
+              join relation src on src.oid = k.conrelid
+              join keyed dst on dst.oid = k.confrelid
+              left join keyed own on own.oid = k.conrelid
+             where k.contype = 'f'
+               and not (k.conenforced and k.convalidated
+                        and exists (select 1
+                                      from generate_subscripts(k.conkey, 1) as p
+                                     where k.conkey[p] = own.key_attnum
+                                       and k.confkey[p] = dst.key_attnum))
+             order by 1
+            """,
+        ),
+        Rule(
+            "T6", "row-level security is not both enabled and forced",
+            """
+            select t.name
+              from tenant_table t
+             where not (t.relrowsecurity and t.relforcerowsecurity)
+             order by 1
+            """,
+        ),
+        Rule(
+            "T6", "the tenant_isolation policy is missing or is not the pattern's",
+            """
+            select t.name
+              from tenant_table t
+             where not exists (
+                   select 1
+                     from pg_policy p
+                    where p.polrelid = t.oid and p.polname = 'tenant_isolation'
+                      and p.polpermissive and p.polcmd = '*' and p.polroles = '{0}'::oid[]
+                      and pg_get_expr(p.polqual, p.polrelid) = $POLICY
+                      and pg_get_expr(p.polwithcheck, p.polrelid) = $POLICY)
+             order by 1
+            """,
+        ),
+        Rule(
+            "T7", "a policy besides tenant_isolation that is not a listed exception",
+            """
+            select format('%s on %s to %s', p.polname, r.name, roles.names)
+              from pg_policy p
+              join relation r on r.oid = p.polrelid,
+                   lateral (select string_agg(case when m.id = 0 then 'PUBLIC' else m.id::regrole::text end, ','
+                                              order by m.id) as names
+                              from unnest(p.polroles) as m(id)) roles
+             where p.polname <> 'tenant_isolation'
+               and format('%s on %s to %s', p.polname, r.name, roles.names) <> all (string_to_array(:policies, ';'))
+             order by 1
+            """,
+        ),
+        Rule(
+            "T8", "a partition that a role other than the owner holds rights on; grant the parent only",
+            """
+            select distinct format('%s to %s', g.shown, g.grantee)
+              from granted g
+             where g.relispartition
+             order by 1
+            """,
+        ),
+        Rule(
+            "T10", "listed as a shared table but not in the database",
+            """
+            select s.name
+              from unnest(string_to_array(:shared, ',')) as s(name)
+             where to_regclass(s.name) is null
+             order by 1
+            """,
+        ),
+        Rule(
+            "T2 and T10", "a role other than the owner can do more than read the tenant table or a shared table",
+            """
+            select distinct format('%s on %s to %s', g.privilege_type, g.shown, g.grantee)
+              from granted g
+             where (g.name = '$TENANT' or g.name = any (string_to_array(:shared, ',')))
+               and g.privilege_type <> 'SELECT'
+             order by 1
+            """,
+        ),
+
+        // ---- Owner and rights: R1 to R4 ----
+        Rule(
+            "R1", "the database's owner is a superuser or can bypass row-level security",
+            """
+            select r.rolname
+              from owner o
+              join pg_roles r on r.oid = o.id
+             where r.rolsuper or r.rolbypassrls
+            """,
+        ),
+        Rule(
+            "R1", "does not belong to the database's owner",
+            """
+            select format('%s (owner %s)', r.name, r.relowner::regrole)
+              from relation r, owner o
+             where r.relowner <> o.id
+               and r.relkind not in ('i', 'I')
+            union all
+            select format('schema %s (owner %s)', n.nspname, n.nspowner::regrole)
+              from pg_namespace n, owner o
+             where $OUR_SCHEMA
+               and n.nspowner not in (o.id, 'pg_database_owner'::regrole)
+             order by 1
+            """,
+        ),
+        Rule(
+            "R3", "a right given to a role other than $CORE_GROUP; rights go to the group, table by table",
+            """
+            select distinct format('%s on %s to %s', g.privilege_type, g.shown, g.grantee)
+              from granted g
+             where g.grantee <> '$CORE_GROUP'
+               and format('%s on %s', g.grantee, g.name) <> all (string_to_array(:grantees, ';'))
+             order by 1
+            """,
+        ),
+        Rule(
+            "R3", "default rights are set; rights are granted table by table, never by default",
+            """
+            select format('by %s for objects of kind %s%s', d.defaclrole::regrole, d.defaclobjtype,
+                          case when d.defaclnamespace = 0 then ''
+                               else ' in schema ' || d.defaclnamespace::regnamespace end)
+              from pg_default_acl d
+             order by 1
+            """,
+        ),
+        Rule(
+            "R2", "a right beyond select, insert, update and delete on a table or view",
+            """
+            select distinct format('%s on %s to %s', g.privilege_type, g.shown, g.grantee)
+              from granted g
+             where g.relkind in ('r', 'p', 'v')
+               and g.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+             order by 1
+            """,
+        ),
+        Rule(
+            "R2", "a role other than the owner may create objects in a schema",
+            """
+            select format('%s to %s', n.nspname, case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end)
+              from pg_namespace n, aclexplode(n.nspacl) a, owner o
+             where $OUR_SCHEMA
+               and a.privilege_type = 'CREATE'
+               and a.grantee not in (o.id, 'pg_database_owner'::regrole)
+             order by 1
+            """,
+        ),
+        Rule(
+            "R4", "the database is open to more than its owner and the logins that were given it",
+            """
+            select 'every role, by default'
+              from pg_database d
+             where d.datname = current_database() and d.datacl is null
+            union all
+            select format('%s to %s', a.privilege_type, case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end)
+              from pg_database d, aclexplode(d.datacl) a
+             where d.datname = current_database()
+               and a.grantee <> d.datdba
+               and (a.grantee = 0 or a.privilege_type <> 'CONNECT')
+             order by 1
+            """,
+        ),
+
+        // ---- Not allowed ----
+        Rule(
+            NOT_ALLOWED, "a view without security_invoker; it would read as its owner",
+            """
+            select r.name
+              from relation r
+             where r.relkind = 'v'
+               and not coalesce((select o.option_value::boolean
+                                   from pg_options_to_table(r.reloptions) o
+                                  where o.option_name = 'security_invoker'), false)
+             order by 1
+            """,
+        ),
+        Rule(
+            NOT_ALLOWED, "a security definer function; it would run as its owner",
+            """
+            select p.oid::regprocedure::text
+              from pg_proc p
+              join pg_namespace n on n.oid = p.pronamespace
+             where $OUR_SCHEMA
+               and p.prosecdef
+             order by 1
+            """,
+        ),
+        Rule(
+            NOT_ALLOWED, "a materialized view or a foreign table; neither can have row-level security",
+            """
+            select r.name
+              from relation r
+             where r.relkind in ('m', 'f')
+             order by 1
+            """,
+        ),
+        Rule(
+            NOT_ALLOWED, "a sequence that a role other than the owner can use; it counts across tenants",
+            """
+            select distinct format('%s to %s', g.name, g.grantee)
+              from granted g
+             where g.relkind = 'S'
+             order by 1
+            """,
+        ),
+        Rule(
+            NOT_ALLOWED, "an identity column on a tenant table; it counts across tenants",
+            """
+            select format('%s (%I)', t.name, a.attname)
+              from tenant_table t
+              join pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
+             where a.attidentity <> ''
+             order by 1
+            """,
+        ),
+        Rule(
+            NOT_ALLOWED, "a large object",
+            "select 'large object ' || m.oid from pg_largeobject_metadata m order by m.oid",
+        ),
+        Rule(
+            NOT_ALLOWED, "a rule on a table; it would act as the table's owner",
+            """
+            select format('%s on %s', w.rulename, r.name)
+              from pg_rewrite w
+              join relation r on r.oid = w.ev_class
+             where w.rulename <> '_RETURN'
+             order by 1
+            """,
+        ),
+    )
+}

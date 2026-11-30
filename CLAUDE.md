@@ -96,6 +96,48 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
 - Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
   never in a core module.
 
+## Tables
+
+One customer's rows must never reach another customer. The database enforces it, and every
+table is written the same way (`docs/tenancy.md`, "What the database enforces"). Copy this:
+
+```sql
+create table example (
+    tenant_id uuid not null references tenant (id),
+    id        uuid not null default uuidv7(),
+    code      text not null,
+    primary key (tenant_id, id),
+    unique (tenant_id, code)
+);
+alter table example enable row level security;
+alter table example force row level security;
+create policy tenant_isolation on example
+    using      (tenant_id = current_setting('nitasi.tenant_id')::uuid)
+    with check (tenant_id = current_setting('nitasi.tenant_id')::uuid);
+grant select, insert, update on example to nitasi_core;
+```
+
+- `tenant_id` is in every primary key, unique constraint, unique index and exclusion constraint,
+  and in every foreign key to another table: `foreign key (tenant_id, patient_id) references
+  patient (tenant_id, id)`.
+- Make a foreign key together with its table. Added later to a table that holds rows, it is
+  checked for one tenant only, or not at all.
+- Keep the policy's name and wording exactly as above. It is the only policy on the table.
+- Grant to `nitasi_core` only, and only what the code uses: `select`, `insert`, `update`,
+  `delete`. Never to a login, to everyone, or by default.
+- A partition gets the whole pattern itself, and no grant: grant the parent only.
+- Not allowed: a materialized view, a foreign table, a view without `security_invoker = true`, a
+  `security definer` function, a rule on a table, a sequence or identity column that the core
+  uses, a large object. A number that people see, such as a file number, comes from a counter
+  row that belongs to the tenant.
+- Read and write tenant data only inside a transaction. Narrow a query by equality or range
+  first; pattern, full-text, JSON and range-overlap matches cannot use an index under the policy.
+  Load rows with `insert`, not `COPY`.
+- `TenantDatabaseStructureIT` fails the build on a table that breaks these rules. Never change
+  that test or its rules to make a table pass. A table that is the same for every customer, or
+  a second policy, goes into `TenantDatabaseExceptions` with a reason, and only with the owner's
+  agreement.
+
 ## Web conventions
 
 - Arabic is the default language and reads right to left. English reads left to right.

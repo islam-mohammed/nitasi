@@ -47,8 +47,21 @@ class DatabaseRoleCheckIT {
             listOf("alter role $core nocreaterole"), "creates roles"),
         Fault("the role creates databases", listOf("alter role $core createdb"),
             listOf("alter role $core nocreatedb"), "creates databases"),
+        Fault("the role reads the replication stream", listOf("alter role $core replication"),
+            listOf("alter role $core noreplication"), "reads the replication stream"),
         Fault("the role belongs to a superuser role", listOf("grant $powerful to $core"),
-            listOf("revoke $powerful from $core"), "a member of a role with such powers: $powerful"),
+            listOf("revoke $powerful from $core"), "a member of a role other than nitasi_core, or nitasi_core has powers of its own: $powerful"),
+        Fault("the role belongs to a built-in role that reads files on the server",
+            listOf("grant pg_read_server_files to $core"), listOf("revoke pg_read_server_files from $core"),
+            "a member of a role other than nitasi_core, or nitasi_core has powers of its own: pg_read_server_files"),
+        // This one touches the real group for a moment. If the run dies in between,
+        // database/dev-setup.sql puts it back.
+        Fault("the core group has a power of its own", listOf("alter role nitasi_core createdb"),
+            listOf("alter role nitasi_core nocreatedb"), "nitasi_core has powers of its own: nitasi_core"),
+        Fault("the role may run a function kept from ordinary roles",
+            listOf("grant execute on function pg_read_file(text) to $core"),
+            listOf("revoke execute on function pg_read_file(text) from $core"),
+            "may run a function that ordinary roles may not: pg_read_file(text)"),
         Fault("the role owns a table",
             listOf("create table owned_by_core (id int)", "alter table owned_by_core owner to $core"),
             listOf("drop table owned_by_core"), "owns objects in this database, itself or through a role it belongs to: $core"),
@@ -61,9 +74,13 @@ class DatabaseRoleCheckIT {
         Fault("the role can create in the public schema", listOf("grant create on schema public to $core"),
             listOf("revoke create on schema public from $core"), "can create objects: in schema public"),
         Fault("the role can truncate a table", listOf("grant truncate on guarded to $core"),
-            listOf("revoke truncate on guarded from $core"), "truncate or add triggers to: guarded"),
+            listOf("revoke truncate on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
         Fault("the role can add triggers to a table", listOf("grant trigger on guarded to $core"),
-            listOf("revoke trigger on guarded from $core"), "truncate or add triggers to: guarded"),
+            listOf("revoke trigger on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
+        Fault("the role can refer to a table from a new one", listOf("grant references on guarded to $core"),
+            listOf("revoke references on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
+        Fault("the role can lock and maintain a table", listOf("grant maintain on guarded to $core"),
+            listOf("revoke maintain on guarded from $core"), "a right beyond select, insert, update and delete on: guarded"),
         Fault("the role is not in the core group", listOf("revoke nitasi_core from $core"),
             listOf("grant nitasi_core to $core"), "not a direct member of nitasi_core"),
         Fault("every role may connect to the database", listOf("grant connect on database $database to public"),
@@ -114,8 +131,20 @@ class DatabaseRoleCheckIT {
     @Test
     fun `a role that keeps every rule passes`() {
         assertThat(problemsOfCore()).isEmpty()
+        assertThat(problemsSeenFromOutside()).isEmpty()
     }
 
+    @Test
+    fun `a role that does not exist is reported, not passed`() {
+        val problems = TestDatabases.admin(database).use { DatabaseRoleCheck.findProblems(it, "nitasi_no_such_role") }
+
+        assertThat(problems).anySatisfy { assertThat(it).contains("there is no such role: nitasi_no_such_role") }
+    }
+
+    /**
+     * Each fault must be named twice: by the role itself, as the core checks before it starts,
+     * and by another role looking at it, as the structure test checks every login.
+     */
     @TestFactory
     fun `each planted fault is named`(): List<DynamicTest> = faults.map { fault ->
         DynamicTest.dynamicTest(fault.name) {
@@ -123,12 +152,21 @@ class DatabaseRoleCheckIT {
             try {
                 assertThat(problemsOfCore(fault.connectionOptions))
                     .anySatisfy { assertThat(it).contains(fault.expected) }
+                // What is set on one connection can be seen only from that connection.
+                if (fault.connectionOptions == null) {
+                    assertThat(problemsSeenFromOutside()).describedAs("seen by another role")
+                        .anySatisfy { assertThat(it).contains(fault.expected) }
+                }
             } finally {
                 inScratch(*fault.remove.toTypedArray())
             }
             assertThat(problemsOfCore()).describedAs("after removing the fault").isEmpty()
+            assertThat(problemsSeenFromOutside()).describedAs("after removing the fault, seen by another role").isEmpty()
         }
     }
+
+    private fun problemsSeenFromOutside(): List<String> =
+        TestDatabases.admin(database).use { DatabaseRoleCheck.findProblems(it, core) }
 
     private fun inScratch(vararg statements: String) {
         if (statements.isEmpty()) return
