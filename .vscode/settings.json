@@ -1,0 +1,9 @@
+// Project settings for VS Code. Keep personal preferences in your own user settings.
+{
+  // The Gradle project is in core/, not at the root of the repository.
+  "intellij.projects": [{ "type": "gradle", "path": "file:///$PROJECT_DIR$/core/build.gradle.kts" }],
+  // The web app and its lint settings are in web/.
+  "eslint.workingDirectories": ["web"],
+  // So that Tailwind's own CSS rules, such as @theme, are not marked as mistakes.
+  "files.associations": { "*.css": "tailwindcss" }
+}

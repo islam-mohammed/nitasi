@@ -11,7 +11,7 @@ The design is described in the architecture document, summarised in
 | Folder | What it holds | Built with |
 | --- | --- | --- |
 | `core/` | The core service: one deployable made of modules | Kotlin, Spring Boot, PostgreSQL |
-| `web/` | The web application, Arabic first, with English | React, TypeScript, Vite |
+| `web/` | The web application, Arabic first, with English | React, TypeScript, Vite, Tailwind CSS |
 | `docs/` | Design notes and decisions | Markdown |
 | `.github/` | The pipeline, code owners and pull request template | GitHub Actions |
 

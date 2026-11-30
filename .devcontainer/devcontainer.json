@@ -32,13 +32,15 @@
     "vscode": {
       "extensions": [
         "vscjava.vscode-gradle",
-        "fwcd.kotlin",
+        "JetBrains.kotlin-server",
         "dbaeumer.vscode-eslint",
+        "bradlc.vscode-tailwindcss",
         "redhat.vscode-yaml",
         "EditorConfig.EditorConfig"
       ],
       "settings": {
         "files.eol": "\n",
+        "files.associations": { "*.css": "tailwindcss" },
         "editor.renderControlCharacters": true,
         "editor.unicodeHighlight.ambiguousCharacters": false
       }
