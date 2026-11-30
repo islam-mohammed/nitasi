@@ -1,0 +1,14 @@
+// Extensions for working on Nitasi. VS Code offers to install them when the folder is opened.
+// The dev container (.devcontainer/devcontainer.json) installs the same set by itself.
+{
+  "recommendations": [
+    "JetBrains.kotlin-server",
+    "vscjava.vscode-gradle",
+    "dbaeumer.vscode-eslint",
+    "bradlc.vscode-tailwindcss",
+    "redhat.vscode-yaml",
+    "EditorConfig.EditorConfig"
+  ],
+  // Older Kotlin extensions that claim the same files as the official one.
+  "unwantedRecommendations": ["fwcd.kotlin", "mathiasfrohlich.kotlin"]
+}

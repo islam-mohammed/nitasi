@@ -13,7 +13,10 @@ node_modules/
 # Editors and operating systems
 .idea/
 *.iml
-.vscode/
+# VS Code: the shared recommendations and project settings are kept; personal files are not.
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
 .DS_Store
 
 # Local settings and anything that could hold a secret.

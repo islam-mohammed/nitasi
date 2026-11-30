@@ -18,6 +18,33 @@ provider, and every piece of data is synthetic.
 Local user names and passwords are in `compose.yaml`. They are for a laptop only and are not
 secrets. Temporal's dev server keeps its state in memory, so it starts empty after a restart.
 
+## Editor: VS Code
+
+The dev container installs everything below by itself. Without it:
+
+1. Open the repository folder in VS Code. When it offers the **recommended extensions**, choose
+   Install All. (Or open the Extensions view and search for `@recommended`.)
+2. Remove older Kotlin extensions first, such as `mathiasfrohlich.kotlin` or `fwcd.kotlin`:
+   they claim the same files.
+
+   ```sh
+   code --uninstall-extension mathiasfrohlich.kotlin
+   ```
+
+3. **Kotlin by JetBrains** asks for your region and what it may send to JetBrains. Choose
+   **none** for data sharing: its full setting sends error reports that can include pieces of
+   the code and of what you were working on. It is a per-user setting
+   (`intellij.dataSharing`), so the repository cannot set it for you.
+4. Open a `.kt` file in `core/`. The first import reads the Gradle project and builds an index,
+   which takes a few minutes and a few gigabytes of memory. It needs Java 25, found through
+   `JAVA_HOME`.
+
+`.vscode/settings.json` tells the Kotlin extension that the Gradle project is in `core/`, and the
+lint extension that its settings are in `web/`. If Kotlin support stays empty, run
+"Developer: Reload Window", then look at the extension's output panel.
+
+The web app's classes are completed and explained by **Tailwind CSS IntelliSense**.
+
 ## Databases
 
 The local PostgreSQL has the same layout as production, on a smaller scale
@@ -103,6 +130,9 @@ cost to replace.
 
 | Technology | Used for | How far it scales | Cost to replace |
 | --- | --- | --- | --- |
+| Tailwind CSS 4 | Styling the web app | Works at build time only. The CSS sent to a browser grows with the number of different classes used, not with the number of screens, so it stays small | High, and growing: the classes are written throughout the components, so leaving it means restyling every screen. Weeks today, months once many screens exist |
+| eslint-plugin-better-tailwindcss | Refuses unknown classes and left or right classes | Runs in lint only | Low: remove it and replace its rules with a test that searches the source |
+| Kotlin by JetBrains for VS Code (alpha) | Completion, errors and navigation for Kotlin | One developer's machine; memory grows with the size of the code. Alpha software, partly closed source, free under a JetBrains licence | None for the product: it is an editor extension. IntelliJ IDEA is the alternative |
 | Dev container (open specification, containers.dev) | One development environment on every operating system | Not a production concern; one container per developer | Low: it is a JSON file and a compose file. Without it, developers install Java, Node and Docker themselves |
 | SeaweedFS | Local S3-compatible storage, standing in for the cloud provider's object storage | Built to scale to billions of files, far beyond local needs | Low: the core speaks only the S3 protocol, so any S3-compatible store replaces it by changing an endpoint |
 | Temporal dev server | Local stand-in for the Temporal cluster | One process, in memory; development only | None for the application: the same client code talks to a full cluster |
