@@ -234,14 +234,16 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
             ),
             // The server's own tables hold what the policy hides. Its statistics keep sample
             // values of every tenant; the tables behind long values (TOAST) keep the values
-            // themselves; some of its functions read the files of any table. A new server gives
-            // none of that to ordinary roles. So every right on the server's own tables, columns,
-            // functions and schemas is compared with what a new server gives, and any that was
-            // added for this role, for a role it belongs to, or for everyone, is named. A right
-            // given to everyone is the easy one to miss: it makes this role look ordinary.
+            // themselves; some of its functions, and some that extensions bring, read the files
+            // of any table or the write-ahead log of the whole server. A new installation gives
+            // none of that to ordinary roles. So every right on the server's own tables, columns
+            // and schemas, and on every function that is not ours, is compared with what a new
+            // installation gives, and any that was added for this role, for a role it belongs
+            // to, or for everyone, is named. A right given to everyone is the easy one to miss:
+            // it makes this role look ordinary.
             Rule(
                 "R2",
-                "a right on one of the server's own tables, functions or schemas that a new server does not give",
+                "a right on a table, function or schema of the server or of an extension, beyond what a new installation gives",
                 """
                 with $SUBJECT,
                 given as (
@@ -267,7 +269,7 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
                       from pg_proc p
                       left join pg_init_privs i
                              on i.classoid = 'pg_proc'::regclass and i.objoid = p.oid and i.objsubid = 0
-                     where p.pronamespace = 'pg_catalog'::regnamespace
+                     where p.proowner <> (select datdba from pg_database where datname = current_database())
                     union all
                     select 'schema ' || n.nspname, n.nspowner,
                            coalesce(n.nspacl, acldefault('n', n.nspowner)),
@@ -284,22 +286,6 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
                    and not exists (select 1
                                      from aclexplode(g.new_server) i
                                     where i.grantee = a.grantee and i.privilege_type = a.privilege_type)
-                 order by 1
-                """,
-            ),
-            // An extension can also keep a function from ordinary roles. One grant of such a
-            // function is a way round. A function of our own that only the group may run is not
-            // one of these.
-            Rule(
-                "R2",
-                "the role may run a function that ordinary roles may not",
-                """
-                with $SUBJECT
-                select p.oid::regprocedure::text
-                  from subject s, pg_proc p
-                 where p.proowner <> (select datdba from pg_database where datname = current_database())
-                   and not has_function_privilege('public', p.oid, 'EXECUTE')
-                   and has_function_privilege(s.oid, p.oid, 'EXECUTE')
                  order by 1
                 """,
             ),

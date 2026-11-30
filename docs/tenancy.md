@@ -194,7 +194,7 @@ grant select, insert, update on department to nitasi_core;
 | T5 | Every foreign key to a tenant table includes `tenant_id`, and is enforced and validated. A foreign key only refuses: no cascade, set null or set default | Foreign keys are checked across all tenants. Without `tenant_id`, a row can point at another tenant's row. When a key deletes or changes rows by itself, PostgreSQL does it as the owner with the policy off, and a trigger on those rows sees every tenant |
 | T6 | Row-level security is enabled **and forced**. The one policy above applies to every role | Unforced, the table's owner sees every row |
 | T7 | Any other policy is an exception. It names one role and is listed in the structure test with its reason | Policies add up. One written for "everyone" opens the table to the core's role |
-| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only. No table is partitioned by list or range on `tenant_id`, and no ID is written into a partition bound, check, default, index condition or view | A partition does not take over its parent's security. Read directly, it shows every tenant. Every role can read these definitions, and a tenant's ID in one would tell which tenants the database holds |
+| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only. No table is partitioned by list or range on `tenant_id`, and no ID is written into a definition or a comment: a partition bound, check, default, index condition, view, trigger or function | A partition does not take over its parent's security. Read directly, it shows every tenant. Every role can read these definitions, and a tenant's ID in one would tell which tenants the database holds |
 | T9 | The `tenant` table is the one exception to T1 and T3: its policy compares its own `id` | It is what the other tables refer to |
 | T10 | A table that is the same for every tenant, such as a code set or the migration history, is on a short allow-list with a reason. The core's role can at most read it. Its partitions are listed with it, and no table inherits from another | Everything else must follow the pattern. A table read through its parent is guarded by the parent's policy alone, and a shared table has none |
 
@@ -203,7 +203,7 @@ grant select, insert, update on department to nitasi_core;
 | # | Rule | Why |
 | --- | --- | --- |
 | R1 | The owner role owns the tables and runs migrations. It is not a superuser, cannot bypass row-level security or read the replication stream, and is a member of no other role. The running core never holds its credential | Forced security then binds the owner too |
-| R2 | The core's role is not a superuser, cannot bypass row-level security or read the replication stream, and owns nothing. It is a member of `nitasi_core` and of no other role; `nitasi_core` cannot log in and has no powers of its own. The role holds no right on the server's own tables, functions or schemas that a new server does not give, whether the right was given to it, to its group or to everyone, and no server setting kept from ordinary roles. It cannot create, alter or truncate anything: not a temporary table, and not a large object, the right to which is withdrawn from every role in each tenant database | Each of these is a way round the policy. Membership lends whatever the other role holds, such as the right to read files on the server. A large object is not a table, so no policy guards it |
+| R2 | The core's role is not a superuser, cannot bypass row-level security or read the replication stream, and owns nothing. It is a member of `nitasi_core` and of no other role; `nitasi_core` cannot log in and has no powers of its own. The role holds no right on the server's own tables, functions or schemas, or on an extension's functions, beyond what a new installation gives, whether the right was given to it, to its group or to everyone; and no server setting kept from ordinary roles. It cannot create, alter or truncate anything: not a temporary table, and not a large object, the right to which is withdrawn from every role in each tenant database | Each of these is a way round the policy. Membership lends whatever the other role holds, such as the right to read files on the server. A large object is not a table, so no policy guards it |
 | R3 | Rights are granted table by table to one group role, `nitasi_core`, which cannot log in. Never "all tables", never by default, never with the right to pass them on | A blanket grant reaches partitions and anything added later |
 | R4 | Each database has its own login role, a member of `nitasi_core`. Only that database's own roles may connect to it, and the right to connect is given to a login, never to a group | By default every role may connect to every database on a server. Given to the group, the right would reach the login of every other database |
 | R5 | Nothing is preset on a role, a database or a connection that changes what a statement means or who runs it: no tenant or other `nitasi` setting, no search path, no replica mode, no role to act as, no libraries to load. Settings that tune or log, such as time limits and memory, may be preset | A preset acts on every statement with no code asking for it. A preset tenant makes every statement succeed with no transaction and no binding. Preset replica mode switches foreign keys off. Refusing every preset would turn an operator's tuning into an outage |
@@ -220,6 +220,8 @@ The structure test fails the build on any of these in a tenant database:
 - A materialized view or a foreign table. PostgreSQL cannot put row-level security on either.
 - A table that inherits from another, other than a partition. Read through its parent, it is
   guarded by the parent's policy alone.
+- An extension that is not listed with a reason. An extension can bring functions that read what
+  the policy hides, such as the write-ahead log of the whole server.
 - A sequence that a role other than the owner can use, or an identity column on a tenant table.
   Either counts across tenants. Numbers that people see, such as a file number, come from a
   counter row that belongs to the tenant.
@@ -253,8 +255,9 @@ another tenant uses it, and the isolation tests (step 9) prove it.
   deletes the lines first, in the same transaction.
 - **Counts and sizes come from the tables,** never from PostgreSQL's statistics, which cover
   every tenant (known limit 8).
-- **No tenant's ID is written into a definition:** not into a partition bound, a check, a
-  default, an index condition or a comment. Every role can read those.
+- **No tenant's ID is written into a definition or a comment:** not into a partition bound, a
+  check, a default, an index condition, a view, a trigger or a function. Every role can read
+  those.
 
 ### Tried on PostgreSQL 18.7
 

@@ -133,18 +133,19 @@ grant select, insert, update on example to nitasi_core;
   partition by list or range on `tenant_id`.
 - Not allowed: a materialized view, a foreign table, a table that inherits from another, a view
   without `security_invoker = true`, a `security definer` function, a rule on a table, a sequence
-  or identity column that the core uses, a large object. A number that people see, such as a
-  file number, comes from a counter row that belongs to the tenant.
-- Never write a tenant's ID into a definition: a partition bound, a check, a default, an index
-  condition, a view or a comment. Every role can read those.
+  or identity column that the core uses, a large object, an extension that is not listed. A
+  number that people see, such as a file number, comes from a counter row that belongs to the
+  tenant.
+- Never write a tenant's ID into a definition or a comment: a partition bound, a check, a
+  default, an index condition, a view, a trigger or a function. Every role can read those.
 - Read and write tenant data only inside a transaction. Narrow a query by equality or range
   first; pattern, full-text, JSON and range-overlap matches cannot use an index under the policy.
   Load rows with `insert`, not `COPY`. Take counts from the tables, never from PostgreSQL's
   statistics, which cover every customer.
 - `TenantDatabaseStructureIT` fails the build on a table that breaks these rules. Never change
   that test or its rules to make a table pass. A table that is the same for every customer, a
-  second policy, or a login for another job goes into `TenantDatabaseExceptions` with a reason,
-  and only with the owner's agreement.
+  second policy, a login for another job or an extension goes into `TenantDatabaseExceptions`
+  with a reason, and only with the owner's agreement.
 
 ## Web conventions
 

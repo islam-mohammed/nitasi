@@ -43,7 +43,8 @@ class DatabaseRoleCheckIT {
 
     private val notInTheGroupAlone = "a member of a role other than the core's group, or the group has powers of its own"
     private val beyondTheFour = "a right beyond select, insert, update and delete, or may pass a right on, on: guarded"
-    private val notGivenByANewServer = "a right on one of the server's own tables, functions or schemas that a new server does not give"
+    private val notGivenByANewServer =
+        "a right on a table, function or schema of the server or of an extension, beyond what a new installation gives"
     private val changesMeaning = "that changes what a statement means or who runs it"
 
     /** Grants a right on the table that keeps the long values of `guarded_long`, or takes it away. */
@@ -135,7 +136,14 @@ class DatabaseRoleCheckIT {
         Fault("the role may run a function kept from ordinary roles",
             listOf("grant execute on function pg_read_file(text) to $core"),
             listOf("revoke execute on function pg_read_file(text) from $core"),
-            "may run a function that ordinary roles may not: pg_read_file(text)"),
+            "$notGivenByANewServer: pg_read_file(text)"),
+        // An extension can bring functions that read what the policy hides. This one reads the
+        // write-ahead log of the whole server, and the extension keeps it from ordinary roles.
+        Fault("every role may run a function that an extension keeps from ordinary roles",
+            listOf("create extension pg_walinspect",
+                "grant execute on function pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to public"),
+            listOf("drop extension pg_walinspect"),
+            "$notGivenByANewServer: pg_get_wal_block_info("),
         Fault("the role may change a server setting kept from ordinary roles",
             listOf("grant set on parameter session_replication_role to $core"),
             listOf("revoke set on parameter session_replication_role from $core"),
@@ -252,6 +260,17 @@ class DatabaseRoleCheckIT {
             }
         } finally {
             inScratch("alter role $core in database $database reset session_replication_role")
+        }
+    }
+
+    @Test
+    fun `an extension that keeps its functions to itself is accepted`() {
+        inScratch("create extension pg_walinspect")
+        try {
+            assertThat(problemsOfCore()).isEmpty()
+            assertThat(problemsSeenFromOutside()).isEmpty()
+        } finally {
+            inScratch("drop extension pg_walinspect")
         }
     }
 

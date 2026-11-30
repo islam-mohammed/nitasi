@@ -1,7 +1,10 @@
 package sa.nitasi.core
 
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.SingleConnectionDataSource
 
 /**
  * What a tenant database may hold besides tables that follow the pattern in docs/tenancy.md.
@@ -30,6 +33,15 @@ object TenantDatabaseExceptions {
      * in the core's group. None yet.
      */
     val otherLogins: Map<String, String> = emptyMap()
+
+    /**
+     * Extensions that a tenant database may hold. An extension can bring functions that read
+     * what the policy hides, such as the server's write-ahead log, so each one is a decision.
+     * Name to reason.
+     */
+    val extensions: Map<String, String> = mapOf(
+        "plpgsql" to "PostgreSQL's own procedure language. It comes with every database.",
+    )
 }
 
 /**
@@ -63,8 +75,9 @@ object TenantDatabaseStructure {
         sharedTables: Set<String> = TenantDatabaseExceptions.sharedTables.keys,
         extraPolicies: List<ExtraPolicy> = TenantDatabaseExceptions.extraPolicies,
         otherLogins: Set<String> = TenantDatabaseExceptions.otherLogins.keys,
+        extensions: Set<String> = TenantDatabaseExceptions.extensions.keys,
     ): List<String> {
-        (sharedTables + extraPolicies.flatMap { listOf(it.table, it.policy, it.role) }).forEach {
+        (sharedTables + extensions + extraPolicies.flatMap { listOf(it.table, it.policy, it.role) }).forEach {
             require(',' !in it && ';' !in it) { "A name in the exceptions holds a separator: $it" }
         }
         val parameters = mapOf(
@@ -72,20 +85,33 @@ object TenantDatabaseStructure {
             "policies" to extraPolicies.joinToString(";") { "${it.policy} on ${it.table} to ${it.role}" },
             "grantees" to extraPolicies.joinToString(";") { "${it.role} on ${it.table}" },
             "presets" to DatabaseRoleCheck.PRESETS_REFUSED.joinToString(","),
+            "extensions" to extensions.joinToString(","),
         )
-        val named = NamedParameterJdbcTemplate(jdbc)
-        val objects = rules.mapNotNull { rule ->
-            val found = named.queryForList(rule.query, parameters, String::class.java)
-            if (found.isEmpty()) null else "${rule.id}: ${rule.problem}: ${found.joinToString(", ")}"
-        }
-        // Rules R2, R4 and R5 are about roles. Every login that may connect is held to them,
-        // whether the core uses it or not. One that is not listed is taken for a core login.
-        val logins = jdbc.queryForList(LOGINS_THAT_MAY_CONNECT, String::class.java)
-        val roles = logins.flatMap { login ->
-            val kind = if (login in otherLogins) DatabaseRoleCheck.Login.OTHER_JOB else DatabaseRoleCheck.Login.CORE
-            DatabaseRoleCheck.findProblems(jdbc, login, kind).map { "login $login: $it" }
-        }
-        return objects + roles
+        // One connection for every rule, with the settings that decide how names are printed
+        // fixed for the length of the check. A preset on the role or the database, such as
+        // quote_all_identifiers, would otherwise change the names that the rules compare.
+        return jdbc.execute(ConnectionCallback { connection ->
+            val one = JdbcTemplate(SingleConnectionDataSource(connection, true))
+            one.execute("set quote_all_identifiers = off")
+            try {
+                val named = NamedParameterJdbcTemplate(one)
+                val objects = rules.mapNotNull { rule ->
+                    val found = named.queryForList(rule.query, parameters, String::class.java)
+                    if (found.isEmpty()) null else "${rule.id}: ${rule.problem}: ${found.joinToString(", ")}"
+                }
+                // Rules R2, R4 and R5 are about roles. Every login that may connect is held to
+                // them, whether the core uses it or not. One that is not listed is taken for a
+                // core login.
+                val logins = one.queryForList(LOGINS_THAT_MAY_CONNECT, String::class.java)
+                val roles = logins.flatMap { login ->
+                    val kind = if (login in otherLogins) DatabaseRoleCheck.Login.OTHER_JOB else DatabaseRoleCheck.Login.CORE
+                    DatabaseRoleCheck.findProblems(one, login, kind).map { "login $login: $it" }
+                }
+                objects + roles
+            } finally {
+                one.execute("reset quote_all_identifiers")
+            }
+        })!!
     }
 
     private class Rule(val id: String, val problem: String, select: String) {
@@ -392,7 +418,7 @@ object TenantDatabaseStructure {
         // a partition, a check, a default, the condition of an index, the text of a view. An ID
         // has no place in any of them; if it is a tenant's, it tells which tenants are here.
         Rule(
-            "T8", "an ID written into a definition that every role can read (a partition bound, check, default, index condition or view)",
+            "T8", "an ID written into a definition or comment that every role can read",
             """
             select found.place
               from (
@@ -420,6 +446,22 @@ object TenantDatabaseStructure {
                     select format('view %s', r.name), pg_get_viewdef(r.oid)
                       from relation r
                      where r.relkind = 'v'
+                    union all
+                    select format('trigger %s on %s', g.tgname, r.name), pg_get_triggerdef(g.oid)
+                      from pg_trigger g
+                      join relation r on r.oid = g.tgrelid
+                     where not g.tgisinternal
+                    union all
+                    select format('function %s', p.oid::regprocedure), p.prosrc
+                      from pg_proc p
+                      join pg_namespace n on n.oid = p.pronamespace
+                     where $OUR_SCHEMA
+                    union all
+                    select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid), d.description
+                      from pg_description d
+                    union all
+                    select 'comment on ' || pg_describe_object(d.classoid, d.objoid, 0), d.description
+                      from pg_shdescription d
                    ) found
              where found.text ~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
              order by 1
@@ -650,6 +692,15 @@ object TenantDatabaseStructure {
               from tenant_table t
               join pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
              where a.attidentity <> ''
+             order by 1
+            """,
+        ),
+        Rule(
+            NOT_ALLOWED, "an extension that is not listed; it can bring functions that read what the policy hides",
+            """
+            select e.extname
+              from pg_extension e
+             where e.extname <> all (string_to_array(:extensions, ','))
              order by 1
             """,
         ),

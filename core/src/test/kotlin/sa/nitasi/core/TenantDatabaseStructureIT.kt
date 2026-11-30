@@ -112,7 +112,7 @@ class TenantDatabaseStructureIT {
     private val t4 = "T4: a unique index or exclusion constraint"
     private val t5 = "T5: a foreign key to a tenant table"
     private val t5Action = "T5: a foreign key that deletes or changes rows by itself"
-    private val idInDefinition = "T8: an ID written into a definition that every role can read"
+    private val idInDefinition = "T8: an ID written into a definition or comment that every role can read"
     private val t6Dressed = "T6: a policy that uses a function, operator, type or table that is not the server's own"
     private val r1Powers = "R1: the database's owner is a superuser, can bypass row-level security or reads the replication stream"
     private val t6Security = "T6: row-level security is not both enabled and forced"
@@ -281,6 +281,17 @@ class TenantDatabaseStructureIT {
             "create index fault on good (tenant_id, code) where tenant_id = '$tenant'", "drop index fault"),
         onGood("a check that names a tenant by its ID", idInDefinition, "check fault on public.good",
             "alter table good add constraint fault check (tenant_id <> '$tenant')", "alter table good drop constraint fault"),
+        onGood("a comment that names a tenant by its ID", idInDefinition, "comment on table good",
+            "comment on table good is 'the largest tenant here is $tenant'", "comment on table good is null"),
+        Fault("a trigger condition that names a tenant by its ID",
+            listOf("create function fault_touch() returns trigger language plpgsql as 'begin return new; end'",
+                "create trigger fault before update on good for each row when (new.tenant_id <> '$tenant') " +
+                    "execute function fault_touch()"),
+            listOf("drop trigger fault on good", "drop function fault_touch()"),
+            idInDefinition, "trigger fault on public.good"),
+        onGood("a function body that names a tenant by its ID", idInDefinition, "function fault()",
+            "create function fault() returns uuid language sql as \$f\$ select '$tenant'::uuid \$f\$",
+            "drop function fault()"),
         onGood("a view that names a tenant by its ID", idInDefinition, "view public.fault",
             "create view fault with (security_invoker = true) as select id from good where tenant_id = '$tenant'",
             "drop view fault"),
@@ -357,6 +368,8 @@ class TenantDatabaseStructureIT {
             "login $login: R2: the role can create large objects", "lo_create(oid)", asSuperuser = true),
 
         // ---- Not allowed ----
+        Fault("an extension that nobody listed", listOf("create extension pg_walinspect"), listOf("drop extension pg_walinspect"),
+            "Not allowed: an extension that is not listed", "pg_walinspect", asSuperuser = true),
         badTable("a table that inherits from a shared table", "Not allowed: a table that inherits from another",
             "create table fault ($tenantId, $id, $key) inherits (flyway_schema_history)", *isolate("fault").toTypedArray()),
         onGood("a view that reads as its owner", "Not allowed: a view without security_invoker", "public.fault",
@@ -569,9 +582,29 @@ class TenantDatabaseStructureIT {
     }
 
     @Test
+    fun `an extension must be listed, with a reason`() {
+        // The well-made tables above use btree_gist, which this test lists for its own database.
+        assertThat(problems(extensions = TenantDatabaseExceptions.extensions.keys)).anySatisfy {
+            assertThat(it).startsWith("Not allowed: an extension that is not listed").contains("btree_gist")
+        }
+    }
+
+    /** A preset that only changes how names are printed must not make every table look wrong. */
+    @Test
+    fun `a setting that only changes how names are printed does not disturb the rules`() {
+        scratch.asAdmin { it.execute("alter database ${scratch.database} set quote_all_identifiers = on") }
+        try {
+            assertThat(scratch.asOwner { it.queryForObject("show quote_all_identifiers", String::class.java) }).isEqualTo("on")
+            assertThat(problems()).isEmpty()
+        } finally {
+            scratch.asAdmin { it.execute("alter database ${scratch.database} reset quote_all_identifiers") }
+        }
+    }
+
+    @Test
     fun `every exception carries a reason`() {
         val reasons = with(TenantDatabaseExceptions) {
-            sharedTables.values + otherLogins.values + extraPolicies.map { it.reason }
+            sharedTables.values + otherLogins.values + extensions.values + extraPolicies.map { it.reason }
         }
         assertThat(reasons).allSatisfy { assertThat(it).isNotBlank() }
     }
@@ -585,5 +618,8 @@ class TenantDatabaseStructureIT {
         sharedTables: Set<String> = TenantDatabaseExceptions.sharedTables.keys,
         extraPolicies: List<ExtraPolicy> = TenantDatabaseExceptions.extraPolicies,
         otherLogins: Set<String> = TenantDatabaseExceptions.otherLogins.keys,
-    ): List<String> = scratch.asOwner { TenantDatabaseStructure.findProblems(it, sharedTables, extraPolicies, otherLogins) }
+        extensions: Set<String> = TenantDatabaseExceptions.extensions.keys + "btree_gist",
+    ): List<String> = scratch.asOwner {
+        TenantDatabaseStructure.findProblems(it, sharedTables, extraPolicies, otherLogins, extensions)
+    }
 }
