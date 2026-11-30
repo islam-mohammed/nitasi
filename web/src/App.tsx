@@ -15,17 +15,17 @@ export function App() {
   return (
     <main className="mx-auto box-content max-w-3xl px-6 py-12">
       <header className="flex items-center justify-between gap-4">
-        <h1 className="text-4xl/[1.6] font-bold">{text.productName}</h1>
+        <h1 className="text-4xl leading-body font-bold text-primary">{text.productName}</h1>
         <button
           type="button"
-          className="cursor-pointer rounded-lg border border-current px-3.5 py-1.5"
+          className="min-h-11 cursor-pointer rounded-lg border border-field bg-surface px-3.5 hover:bg-soft hover:text-on-soft"
           aria-label={text.switchLanguageLabel}
           onClick={() => setLanguage(otherLanguage(language))}
         >
           {text.switchLanguage}
         </button>
       </header>
-      <p className="mt-2 mb-6 text-lg/[1.6] opacity-80">{text.tagline}</p>
+      <p className="mt-2 mb-6 text-lg leading-body text-muted">{text.tagline}</p>
       <p className="my-4">{text.status}</p>
     </main>
   );

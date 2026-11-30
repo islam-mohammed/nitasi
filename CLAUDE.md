@@ -185,6 +185,32 @@ grant select, insert, update on example to nitasi_core;
 - Scope: Deliver modular, clean UI code for the requested screen and its states without altering
   unrelated files or inventing unrequested dependencies.
 
+## Colour scheme
+
+"Nitasi Teal", approved by the owner on 30 November 2026. The values, light and dark, are in
+`web/src/styles.css`, the only place a colour or font is written. Use them by name, as in
+`bg-surface text-muted border-line`; each follows the theme by itself.
+
+| Token | Use |
+| --- | --- |
+| `canvas`, `surface` | The page, and cards and controls on it |
+| `ink`, `muted` | Text, and secondary text |
+| `line`, `field` | Dividers and card edges; edges of controls |
+| `primary`, `on-primary` | Main actions and links; text on a primary fill |
+| `soft`, `on-soft` | A gentle highlight, such as a patient header or a selected row |
+| `critical`, `critical-soft` | Danger to the patient: allergy, critical result |
+| `warning`, `warning-soft` | Needs attention: out of range, expiring |
+| `success`, `success-soft` | Normal, done, accepted |
+| `info`, `info-soft` | A new or neutral notice |
+| `ai`, `ai-soft` | Written by AI and not yet signed, with a dashed edge. Once signed, it looks like any other content |
+
+- The last five are never decoration, and never used without an icon or a word.
+- Tailwind's own colours are removed. Lint refuses an unknown class, a value in square brackets,
+  a colour written in code and an inline style. If no token fits, add one to `styles.css`
+  with a light and a dark value, and say why in the pull request.
+- `designTokens.test.ts` fails when a pair that carries text is hard to read in either theme.
+  Never lower its limits to make a colour pass.
+
 ## Dependencies
 
 - Pin GitHub Actions to a full commit ID, with the version in a comment.
