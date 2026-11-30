@@ -85,8 +85,11 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
   other modules may not touch those. `ModularityTests` enforces it.
 - Modules talk to each other through events where they can. A module writes its event to the
   `outbox_event` table in the same transaction as its data change.
-- Database changes are Flyway migrations in `core/src/main/resources/db/migration`. Never edit a
-  migration that has merged; add a new one.
+- Database changes are Flyway migrations in `core/src/main/resources/db/migration`, and for the
+  catalogue in `db/catalogue`. Never edit a migration that has merged; add a new one.
+- Read the current tenant with `CurrentTenant`. Bind one with `TenantBinder` only in a place
+  listed in `TenantBindingPlaces`; adding a place needs the owner's agreement. Work handed to
+  another thread has no tenant; let it fail rather than give it one.
 - Migrations run in a separate step as the owner role (`migrate`). The running core logs in as
   its own role, cannot change tables, and refuses to start if that role could get round the
   protection between customers (`docs/tenancy.md`, rules R1 to R5). Never give the core the

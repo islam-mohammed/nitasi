@@ -47,7 +47,13 @@ jobs:
       NITASI_DB_URL: jdbc:postgresql://localhost:5432/nitasi_shared_01
       NITASI_DB_USER: nitasi_core_shared_01
       NITASI_DB_PASSWORD: ci-only-not-a-secret
+      # The core's login to the catalogue. The tests use it; the core reads the catalogue from
+      # step 5 of P1-01.
+      NITASI_CATALOGUE_DB_URL: jdbc:postgresql://localhost:5432/nitasi_catalogue
+      NITASI_CATALOGUE_DB_USER: nitasi_core_catalogue
+      NITASI_CATALOGUE_DB_PASSWORD: ci-only-not-a-secret
       # The migration step, as the owner role.
+      NITASI_MIGRATE_CATALOGUE_URL: jdbc:postgresql://localhost:5432/nitasi_catalogue
       NITASI_MIGRATE_DB_URLS: jdbc:postgresql://localhost:5432/nitasi_shared_01,jdbc:postgresql://localhost:5432/nitasi_dedicated_01
       NITASI_MIGRATE_DB_USER: nitasi_owner
       NITASI_MIGRATE_DB_PASSWORD: ci-only-not-a-secret

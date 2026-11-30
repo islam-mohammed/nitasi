@@ -23,6 +23,7 @@ The integration hub, AI gateway, mobile app and deployment files get their own f
 
 | Module | Covers |
 | --- | --- |
+| `tenancy` | Which customer a piece of work belongs to, and where that customer's data lives |
 | `patients` | Identity, demographics and insurance coverage |
 | `scheduling` | Appointments, clinics and resources |
 | `clinical` | Encounters, notes, diagnoses and vital signs |

@@ -154,6 +154,7 @@ jobs:
           docker exec -i -e NITASI_DEV_ROLE_PASSWORD="$PASSWORD" db \
             psql -v ON_ERROR_STOP=1 -U nitasi -d nitasi < database/dev-setup.sql
           docker run --rm --network host --read-only --tmpfs /tmp --cap-drop ALL \
+            -e NITASI_MIGRATE_CATALOGUE_URL="$DB/nitasi_catalogue" \
             -e NITASI_MIGRATE_DB_URLS="$DB/nitasi_shared_01,$DB/nitasi_dedicated_01" \
             -e NITASI_MIGRATE_DB_USER=nitasi_owner -e NITASI_MIGRATE_DB_PASSWORD="$PASSWORD" \
             nitasi/core:amd64 migrate

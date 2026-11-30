@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 and 2 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. Steps 1 to 3 of 9 are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -145,6 +145,16 @@ to that customer's audit log.
   | Scheduled job | A runner that runs the job once for each tenant, each in its own transaction |
   | Tests | The test |
 
+- **As built (step 3).** `TenantId` refuses anything but a version 7 UUID. Every module reads the
+  tenant with `CurrentTenant`; with none bound, `get()` refuses. Only `TenantBinder.bind` binds
+  one, and it refuses while a tenant is bound, even the same one. The build rule
+  (`TenantBindingRuleTest`) names every class in the core that uses `TenantBinder` and is not in
+  `TenantBindingPlaces`, which lists each place with what it binds from and why. Any use counts,
+  including a reference to the function, and a lambda or object counts as the class it is written
+  in. The list is empty until step 7 adds the web request. Planted classes prove the rule names
+  each way Kotlin can write a binding.
+- **What the build rule cannot see:** reflection, and a listed place that passes the binder on
+  to other code through a function of its own. Both are left to review.
 - There is no query across tenants. Work for all tenants is a loop over tenants.
 - Each signed-in session also works in one facility at a time. P1-01 builds the facility and
   department data and its lookup. Choosing the working facility arrives with sign-in and the app
@@ -324,6 +334,32 @@ store (P1-30), or from environment variables on a developer machine and in the p
 dedicated database accepts one tenant only, and the catalogue enforces that. The running core can
 only read the catalogue; the command that creates a tenant writes to it.
 
+**As built (step 3).** The catalogue has its own migrations (`db/catalogue`), which the migration
+step runs before the tenant databases'. Each set is refused on the other's database before it
+changes anything, because the history there does not match. The tables are `tenant`,
+`tenant_database` and `tenant_address`:
+
+- A database's address is kept in parts (host, port, database name), never as a connection
+  string. Its credential name may hold only lower-case letters, digits and `. _ / -`, so neither a
+  password's other characters nor a connection string fits in it.
+- The tenant row repeats its database's kind, and a key checks it against the database. One
+  index then allows one tenant in each dedicated database. A database's kind cannot change
+  under its tenants.
+- A tenant ID is a version 7 UUID; the short name is one part of a web address; status is
+  setting up, active, suspended or closed; languages are Arabic, English or both, the first being
+  the default. A logo is PNG or WebP, at most 256 KiB, because an SVG image can carry a script.
+- A web address is a full host name in lower case, with no scheme, port or path, and leads to
+  one tenant.
+- Keys only refuse. Nothing is deleted by itself.
+
+The catalogue is not a tenant database: it describes every tenant, so it has no tenant column and
+no row-level security. Its own rules, C1 to C5 in `CatalogueStructure`, are checked by
+`CatalogueIT` against the real catalogue, with a planted fault for each. The owner role owns
+everything (C1). The core's group and its logins may only read, and may not pass reading on
+(C2). Everyone else holds no right (C3). No column is named for a password, key, token or
+connection string (C4). No function runs as its owner and no rule sits on a table (C5). The
+core's login there also keeps R2, R4 and R5.
+
 The core reads the catalogue at start and refreshes it about once a minute. If the catalogue is
 down, tenants already known keep working and an alert is raised. A suspension then waits until the
 catalogue is back: a hospital that keeps working matters more than a suspension that is prompt.
@@ -489,7 +525,7 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 ## Build order
 
 Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-and 2 are built.
+to 3 are built.
 
 | Step | What it delivers |
 | --- | --- |

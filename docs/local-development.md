@@ -53,7 +53,7 @@ starts. Every password below is `nitasi-local-only`.
 
 | Database | Holds | The core's login there |
 | --- | --- | --- |
-| `nitasi_catalogue` | The list of tenants and where each one lives (tables arrive in step 3 of P1-01) | `nitasi_core_catalogue` |
+| `nitasi_catalogue` | The list of tenants, the databases they live in and their web addresses. No patient data. The core may only read it | `nitasi_core_catalogue` |
 | `nitasi_shared_01` | Several small clinics together | `nitasi_core_shared_01` |
 | `nitasi_dedicated_01` | One hospital on its own | `nitasi_core_dedicated_01` |
 | `nitasi` | Nothing; the superuser's own database | None |
@@ -71,7 +71,7 @@ The core no longer changes the database when it starts. Migrate first, then star
 
 ```sh
 cd core
-./gradlew migrate -Plocal                       # as nitasi_owner, both tenant databases
+./gradlew migrate -Plocal                       # as nitasi_owner: the catalogue, then both tenant databases
 SPRING_PROFILES_ACTIVE=local ./gradlew bootRun  # as nitasi_core_shared_01
 ./gradlew integrationTest -Plocal               # migrates first, then runs the tests
 ```
