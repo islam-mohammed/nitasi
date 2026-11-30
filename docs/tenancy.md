@@ -194,7 +194,7 @@ grant select, insert, update on department to nitasi_core;
 | T5 | Every foreign key to a tenant table includes `tenant_id`, and is enforced and validated. A foreign key only refuses: no cascade, set null or set default | Foreign keys are checked across all tenants. Without `tenant_id`, a row can point at another tenant's row. When a key deletes or changes rows by itself, PostgreSQL does it as the owner with the policy off, and a trigger on those rows sees every tenant |
 | T6 | Row-level security is enabled **and forced**. The one policy above applies to every role | Unforced, the table's owner sees every row |
 | T7 | Any other policy is an exception. It names one role and is listed in the structure test with its reason | Policies add up. One written for "everyone" opens the table to the core's role |
-| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only. No table is partitioned by list or range on `tenant_id` | A partition does not take over its parent's security. Read directly, it shows every tenant. Every role can read partition bounds, and bounds on the tenant would list the tenants' IDs |
+| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only. No table is partitioned by list or range on `tenant_id`, and no ID is written into a partition bound, check, default, index condition or view | A partition does not take over its parent's security. Read directly, it shows every tenant. Every role can read these definitions, and a tenant's ID in one would tell which tenants the database holds |
 | T9 | The `tenant` table is the one exception to T1 and T3: its policy compares its own `id` | It is what the other tables refer to |
 | T10 | A table that is the same for every tenant, such as a code set or the migration history, is on a short allow-list with a reason. The core's role can at most read it. Its partitions are listed with it, and no table inherits from another | Everything else must follow the pattern. A table read through its parent is guarded by the parent's policy alone, and a shared table has none |
 
@@ -203,10 +203,10 @@ grant select, insert, update on department to nitasi_core;
 | # | Rule | Why |
 | --- | --- | --- |
 | R1 | The owner role owns the tables and runs migrations. It is not a superuser, cannot bypass row-level security or read the replication stream, and is a member of no other role. The running core never holds its credential | Forced security then binds the owner too |
-| R2 | The core's role is not a superuser, cannot bypass row-level security or read the replication stream, and owns nothing. It is a member of `nitasi_core` and of no other role; `nitasi_core` cannot log in and has no powers of its own. The role holds nothing that the server keeps from ordinary roles: no such function, system table or server setting. It cannot create, alter or truncate anything: not a temporary table, and not a large object, the right to which is withdrawn from every role in each tenant database | Each of these is a way round the policy. Membership lends whatever the other role holds, such as the right to read files on the server. A large object is not a table, so no policy guards it |
+| R2 | The core's role is not a superuser, cannot bypass row-level security or read the replication stream, and owns nothing. It is a member of `nitasi_core` and of no other role; `nitasi_core` cannot log in and has no powers of its own. The role holds no right on the server's own tables, functions or schemas that a new server does not give, whether the right was given to it, to its group or to everyone, and no server setting kept from ordinary roles. It cannot create, alter or truncate anything: not a temporary table, and not a large object, the right to which is withdrawn from every role in each tenant database | Each of these is a way round the policy. Membership lends whatever the other role holds, such as the right to read files on the server. A large object is not a table, so no policy guards it |
 | R3 | Rights are granted table by table to one group role, `nitasi_core`, which cannot log in. Never "all tables", never by default, never with the right to pass them on | A blanket grant reaches partitions and anything added later |
 | R4 | Each database has its own login role, a member of `nitasi_core`. Only that database's own roles may connect to it, and the right to connect is given to a login, never to a group | By default every role may connect to every database on a server. Given to the group, the right would reach the login of every other database |
-| R5 | Nothing is preset on a role, a database or a connection, except time limits and the time zone. Above all, no tenant | A preset changes every statement with no code asking for it. A preset tenant makes every statement succeed with no transaction and no binding. Preset replica mode switches foreign keys off |
+| R5 | Nothing is preset on a role, a database or a connection that changes what a statement means or who runs it: no tenant or other `nitasi` setting, no search path, no replica mode, no role to act as, no libraries to load. Settings that tune or log, such as time limits and memory, may be preset | A preset acts on every statement with no code asking for it. A preset tenant makes every statement succeed with no transaction and no binding. Preset replica mode switches foreign keys off. Refusing every preset would turn an operator's tuning into an outage |
 | R6 | When the core first connects to a database it checks R2, R4 and R5 for its own role there. If the check fails it does not serve that database | These are settings, and a setting can be wrong |
 | R7 | The tenant is set for one transaction only (`set_config(..., true)`), as the transaction's first statement | The setting is gone when the transaction ends, and it stays correct behind a connection pooler |
 | R8 | Tenant data is read and written only inside a transaction | Outside one, the setting does not last from one statement to the next |
@@ -416,9 +416,11 @@ P1-01.
 7. **A fault in PostgreSQL's row-level security** would affect a shared database. Security updates
    are applied by the image and dependency pipelines.
 8. **What PostgreSQL's own statistics show.** In a shared database the core's login can read totals
-   that cover every tenant: row counts, table sizes and the planner's estimates. It cannot read
-   rows or values that way. Module code never takes a count or a size from them, and the tenants'
-   IDs stay out of everything that every role can read (T8).
+   that cover every tenant: row counts, table sizes and the planner's estimates. It cannot list
+   rows that way, but an estimate tells whether a value it names is common across the tenants:
+   asked about a diagnosis that only other tenants hold, the planner answered 500 rows. Module
+   code never takes a count, a size or an estimate from them, and never shows a query plan to a
+   user. The tenants' IDs stay out of everything that every role can read (T8).
 9. **The structure test runs when the code is built, not in production.** It proves that the
    migrations produce a safe database. It does not see a change that a superuser makes by hand in
    production, and the core's own check (R6) sees only what concerns its login. Whether the
@@ -440,6 +442,7 @@ already in the build.
 | Shared database | Limited by its size and by PostgreSQL's single writer. Before that, a second shared database is added; the catalogue already allows many. The number of clinics in each is set by measurement | Low: moving a tenant is a copy of rows |
 | Catalogue | A few rows for each tenant, read into memory | Low: days |
 | Scoped value | No practical limit | Low: days to move to another way of carrying the tenant |
+| Rights withdrawn on the server itself (large objects, R2) | Done once for each PostgreSQL server, in `template1`, by a superuser. A managed PostgreSQL service that gives no superuser may not allow it; to be checked when the service is chosen (P1-29) | Low: the rule can be dropped knowingly, leaving large objects to code review |
 
 ## Alternatives considered
 

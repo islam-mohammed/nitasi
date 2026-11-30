@@ -136,7 +136,7 @@ grant select, insert, update on example to nitasi_core;
   or identity column that the core uses, a large object. A number that people see, such as a
   file number, comes from a counter row that belongs to the tenant.
 - Never write a tenant's ID into a definition: a partition bound, a check, a default, an index
-  condition or a comment. Every role can read those.
+  condition, a view or a comment. Every role can read those.
 - Read and write tenant data only inside a transaction. Narrow a query by equality or range
   first; pattern, full-text, JSON and range-overlap matches cannot use an index under the policy.
   Load rows with `insert`, not `COPY`. Take counts from the tables, never from PostgreSQL's

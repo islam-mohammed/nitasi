@@ -47,23 +47,33 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
         const val CORE_GROUP = "nitasi_core"
 
         /**
-         * Settings that may be preset for a role or a database (rule R5): time limits and the
-         * time zone. Anything else is refused, because a preset changes every statement without
-         * any code asking for it: a preset tenant, a search path, or replica mode, which
-         * switches foreign keys off. Compared in lower case.
+         * Settings that must not be preset for a role or a database (rule R5). Each changes what
+         * a statement means or who runs it, with no code asking for it: the search path, replica
+         * mode (which switches foreign keys and triggers off), a role to act as, libraries to
+         * load, and the old rule that let every role read every large object. Any setting of our
+         * own (`nitasi.`), above all the tenant, is refused as well.
+         *
+         * Settings that tune or log, such as time limits or memory, may be preset: refusing
+         * those would turn an operator's tuning into an outage. Compared in lower case.
          */
-        val PRESETS_ALLOWED = listOf(
-            "statement_timeout", "lock_timeout", "transaction_timeout",
-            "idle_in_transaction_session_timeout", "idle_session_timeout", "timezone",
+        val PRESETS_REFUSED = listOf(
+            "search_path", "session_replication_role", "role", "session_authorization",
+            "session_preload_libraries", "local_preload_libraries", "lo_compat_privileges",
         )
 
         /**
          * Every rule that [role] breaks in the current database; empty if none. Without a role,
-         * the role of this connection is checked.
+         * the role of this connection is checked. [group] is the core's group; only tests name
+         * another, so that they need not touch the real one.
          */
-        fun findProblems(jdbc: JdbcOperations, role: String? = null, login: Login = Login.CORE): List<String> {
+        fun findProblems(
+            jdbc: JdbcOperations,
+            role: String? = null,
+            login: Login = Login.CORE,
+            group: String = CORE_GROUP,
+        ): List<String> {
             val subject = role ?: jdbc.queryForObject("select current_user::text", String::class.java)
-            val parameters = mapOf("role" to subject, "presets" to PRESETS_ALLOWED.joinToString(","))
+            val parameters = mapOf("role" to subject, "group" to group, "presets" to PRESETS_REFUSED.joinToString(","))
             val named = NamedParameterJdbcTemplate(jdbc)
             return rules.filter { it.appliesTo == null || it.appliesTo == login }.mapNotNull { rule ->
                 val found = named.queryForList(rule.query, parameters, String::class.java)
@@ -78,7 +88,7 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
             "subject as (select r.oid, r.rolname from pg_roles r where r.rolname = :role)"
         private const val CURRENT_DATABASE =
             "(select oid from pg_database where datname = current_database())"
-        private const val SYSTEM_SCHEMAS = "('pg_catalog'::regnamespace, 'information_schema'::regnamespace)"
+        private const val SERVER_SCHEMAS = "('pg_catalog'::regnamespace, 'pg_toast'::regnamespace)"
 
         private val rules = listOf(
             Rule(
@@ -111,14 +121,14 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
             // table rights.
             Rule(
                 "R2",
-                "the role is a member of a role other than $CORE_GROUP, or $CORE_GROUP has powers of its own",
+                "the role is a member of a role other than the core's group, or the group has powers of its own",
                 """
                 with $SUBJECT
                 select r.rolname
                   from subject s, pg_roles r
                  where r.oid <> s.oid
                    and pg_has_role(s.oid, r.oid, 'MEMBER')
-                   and (r.rolname <> '$CORE_GROUP'
+                   and (r.rolname <> :group
                         or r.rolsuper or r.rolbypassrls or r.rolcreaterole or r.rolcreatedb
                         or r.rolreplication or r.rolcanlogin)
                  order by 1
@@ -137,6 +147,19 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
                  order by 1
                 """,
                 Login.OTHER_JOB,
+            ),
+            Rule(
+                "R2",
+                "the role may hand its membership of a role on to other roles",
+                """
+                with $SUBJECT
+                select g.rolname
+                  from subject s
+                  join pg_auth_members m on m.member = s.oid
+                  join pg_roles g on g.oid = m.roleid
+                 where m.admin_option
+                 order by 1
+                """,
             ),
             Rule(
                 "R2",
@@ -202,44 +225,71 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
                 select c.oid::regclass::text
                   from subject s, pg_class c
                  where c.relkind in ('r', 'p', 'v', 'm', 'f')
-                   and c.relnamespace not in $SYSTEM_SCHEMAS
+                   and c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
                    and has_table_privilege(s.oid, c.oid,
                            'TRUNCATE, REFERENCES, TRIGGER, MAINTAIN, SELECT WITH GRANT OPTION, ' ||
                            'INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION')
                  order by 1
                 """,
             ),
-            // The server's own tables hold what the policy hides: statistics keep sample values
-            // of every tenant, and other tables keep passwords. Ordinary roles cannot read those.
+            // The server's own tables hold what the policy hides. Its statistics keep sample
+            // values of every tenant; the tables behind long values (TOAST) keep the values
+            // themselves; some of its functions read the files of any table. A new server gives
+            // none of that to ordinary roles. So every right on the server's own tables, columns,
+            // functions and schemas is compared with what a new server gives, and any that was
+            // added for this role, for a role it belongs to, or for everyone, is named. A right
+            // given to everyone is the easy one to miss: it makes this role look ordinary.
             Rule(
                 "R2",
-                "the role holds a right on a system table that ordinary roles lack",
+                "a right on one of the server's own tables, functions or schemas that a new server does not give",
                 """
-                with $SUBJECT
-                select distinct c.oid::regclass::text
-                  from subject s, pg_class c,
-                       unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'])
-                           as right_(name)
-                 where c.relnamespace in $SYSTEM_SCHEMAS
-                   and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
-                   and has_table_privilege(s.oid, c.oid, right_.name)
-                   and not has_table_privilege('public', c.oid, right_.name)
-                union
-                select distinct format('%s (%I)', c.oid::regclass, a.attname)
-                  from subject s, pg_class c
-                  join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped,
-                       unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) as right_(name)
-                 where c.relnamespace in $SYSTEM_SCHEMAS
-                   and c.relkind in ('r', 'p', 'v', 'm', 'f')
-                   and has_column_privilege(s.oid, c.oid, a.attnum, right_.name)
-                   and not has_column_privilege('public', c.oid, a.attnum, right_.name)
-                   and not has_table_privilege(s.oid, c.oid, right_.name)
+                with $SUBJECT,
+                given as (
+                    select c.oid::regclass::text as object, c.relowner as owner,
+                           coalesce(c.relacl, acldefault('r', c.relowner)) as now,
+                           coalesce(i.initprivs, acldefault('r', c.relowner)) as new_server
+                      from pg_class c
+                      left join pg_init_privs i
+                             on i.classoid = 'pg_class'::regclass and i.objoid = c.oid and i.objsubid = 0
+                     where c.relnamespace in $SERVER_SCHEMAS
+                    union all
+                    select format('%s (%I)', c.oid::regclass, a.attname), c.relowner, a.attacl, i.initprivs
+                      from pg_class c
+                      join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                                         and a.attacl is not null
+                      left join pg_init_privs i
+                             on i.classoid = 'pg_class'::regclass and i.objoid = c.oid and i.objsubid = a.attnum
+                     where c.relnamespace in $SERVER_SCHEMAS
+                    union all
+                    select p.oid::regprocedure::text, p.proowner,
+                           coalesce(p.proacl, acldefault('f', p.proowner)),
+                           coalesce(i.initprivs, acldefault('f', p.proowner))
+                      from pg_proc p
+                      left join pg_init_privs i
+                             on i.classoid = 'pg_proc'::regclass and i.objoid = p.oid and i.objsubid = 0
+                     where p.pronamespace = 'pg_catalog'::regnamespace
+                    union all
+                    select 'schema ' || n.nspname, n.nspowner,
+                           coalesce(n.nspacl, acldefault('n', n.nspowner)),
+                           coalesce(i.initprivs, acldefault('n', n.nspowner))
+                      from pg_namespace n
+                      left join pg_init_privs i
+                             on i.classoid = 'pg_namespace'::regclass and i.objoid = n.oid and i.objsubid = 0
+                     where n.oid in $SERVER_SCHEMAS
+                )
+                select distinct g.object
+                  from subject s, given g, aclexplode(g.now) a
+                 where a.grantee <> g.owner
+                   and (a.grantee = 0 or pg_has_role(s.oid, a.grantee, 'MEMBER'))
+                   and not exists (select 1
+                                     from aclexplode(g.new_server) i
+                                    where i.grantee = a.grantee and i.privilege_type = a.privilege_type)
                  order by 1
                 """,
             ),
-            // The server keeps some functions from ordinary roles: reading files, managing
-            // replication, signalling other sessions. One grant of such a function is a way round.
-            // A function of our own that only the group may run is not one of these.
+            // An extension can also keep a function from ordinary roles. One grant of such a
+            // function is a way round. A function of our own that only the group may run is not
+            // one of these.
             Rule(
                 "R2",
                 "the role may run a function that ordinary roles may not",
@@ -267,16 +317,16 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
             ),
             Rule(
                 "R4",
-                "the role is not a direct member of $CORE_GROUP",
+                "the role is not a direct member of the core's group",
                 """
                 with $SUBJECT
-                select '$CORE_GROUP'
+                select :group::text
                   from subject s
                  where not exists (
                        select 1
                          from pg_auth_members m
                          join pg_roles g on g.oid = m.roleid
-                        where g.rolname = '$CORE_GROUP'
+                        where g.rolname = :group
                           and m.member = s.oid)
                 """,
                 Login.CORE,
@@ -310,12 +360,13 @@ internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : Initializin
             ),
             Rule(
                 "R5",
-                "a setting is preset for the role or the database; only time limits and the time zone may be",
+                "a setting is preset for the role or the database that changes what a statement means or who runs it",
                 """
                 with $SUBJECT
                 select setting
                   from subject s, pg_db_role_setting x, unnest(x.setconfig) as setting
-                 where lower(split_part(setting, '=', 1)) <> all (string_to_array(:presets, ','))
+                 where (lower(split_part(setting, '=', 1)) = any (string_to_array(:presets, ','))
+                        or lower(setting) like 'nitasi.%')
                    and x.setrole in (0, s.oid)
                    and x.setdatabase in (0, $CURRENT_DATABASE)
                  order by 1

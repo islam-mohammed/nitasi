@@ -71,7 +71,7 @@ object TenantDatabaseStructure {
             "shared" to sharedTables.joinToString(","),
             "policies" to extraPolicies.joinToString(";") { "${it.policy} on ${it.table} to ${it.role}" },
             "grantees" to extraPolicies.joinToString(";") { "${it.role} on ${it.table}" },
-            "presets" to DatabaseRoleCheck.PRESETS_ALLOWED.joinToString(","),
+            "presets" to DatabaseRoleCheck.PRESETS_REFUSED.joinToString(","),
         )
         val named = NamedParameterJdbcTemplate(jdbc)
         val objects = rules.mapNotNull { rule ->
@@ -231,7 +231,7 @@ object TenantDatabaseStructure {
               from tenant_table t
               join pg_attribute a on a.attrelid = t.oid and a.attname = 'id' and not a.attisdropped
               join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-             where pg_get_expr(d.adbin, d.adrelid) <> 'uuidv7()'
+             where pg_get_expr(d.adbin, d.adrelid) !~ '^uuidv7\('
              order by 1
             """,
         ),
@@ -284,6 +284,8 @@ object TenantDatabaseStructure {
               join relation src on src.oid = k.conrelid
              where k.contype = 'f'
                and (k.confdeltype not in ('a', 'r') or k.confupdtype not in ('a', 'r'))
+               -- Between two shared tables only the owner can delete, so nothing is gained.
+               and exists (select 1 from tenant_table t where t.oid in (k.conrelid, k.confrelid))
              order by 1
             """,
         ),
@@ -386,6 +388,43 @@ object TenantDatabaseStructure {
              order by 1
             """,
         ),
+        // The same goes for everything else that every role can read about a table: the bounds of
+        // a partition, a check, a default, the condition of an index, the text of a view. An ID
+        // has no place in any of them; if it is a tenant's, it tells which tenants are here.
+        Rule(
+            "T8", "an ID written into a definition that every role can read (a partition bound, check, default, index condition or view)",
+            """
+            select found.place
+              from (
+                    select format('partition bound of %s', r.name) as place, pg_get_expr(c.relpartbound, c.oid) as text
+                      from relation r
+                      join pg_class c on c.oid = r.oid
+                     where c.relpartbound is not null
+                    union all
+                    select format('check %s on %s', k.conname, r.name), pg_get_constraintdef(k.oid)
+                      from pg_constraint k
+                      join relation r on r.oid = k.conrelid
+                     where k.contype = 'c'
+                    union all
+                    select format('default of %s (%I)', r.name, a.attname), pg_get_expr(d.adbin, d.adrelid)
+                      from pg_attrdef d
+                      join relation r on r.oid = d.adrelid
+                      join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+                    union all
+                    select format('index %s on %s', i.indexrelid::regclass, r.name),
+                           concat_ws(' ', pg_get_expr(i.indpred, i.indrelid), pg_get_expr(i.indexprs, i.indrelid))
+                      from pg_index i
+                      join relation r on r.oid = i.indrelid
+                     where i.indpred is not null or i.indexprs is not null
+                    union all
+                    select format('view %s', r.name), pg_get_viewdef(r.oid)
+                      from relation r
+                     where r.relkind = 'v'
+                   ) found
+             where found.text ~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+             order by 1
+            """,
+        ),
         Rule(
             "T10", "a partition and its parent of which only one is a shared table; rows read through the parent would skip the policy",
             """
@@ -443,13 +482,14 @@ object TenantDatabaseStructure {
             """,
         ),
         Rule(
-            "R5", "a setting is preset for the owner or the database; only time limits and the time zone may be",
+            "R5", "a setting is preset for the owner or the database that changes what a statement means or who runs it",
             """
             select setting
               from owner o, pg_db_role_setting x, unnest(x.setconfig) as setting
              where x.setrole in (0, o.id)
                and x.setdatabase in (0, (select oid from pg_database where datname = current_database()))
-               and lower(split_part(setting, '=', 1)) <> all (string_to_array(:presets, ','))
+               and (lower(split_part(setting, '=', 1)) = any (string_to_array(:presets, ','))
+                    or lower(setting) like 'nitasi.%')
              order by 1
             """,
         ),

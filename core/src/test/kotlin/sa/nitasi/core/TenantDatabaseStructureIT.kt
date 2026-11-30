@@ -112,6 +112,7 @@ class TenantDatabaseStructureIT {
     private val t4 = "T4: a unique index or exclusion constraint"
     private val t5 = "T5: a foreign key to a tenant table"
     private val t5Action = "T5: a foreign key that deletes or changes rows by itself"
+    private val idInDefinition = "T8: an ID written into a definition that every role can read"
     private val t6Dressed = "T6: a policy that uses a function, operator, type or table that is not the server's own"
     private val r1Powers = "R1: the database's owner is a superuser, can bypass row-level security or reads the replication stream"
     private val t6Security = "T6: row-level security is not both enabled and forced"
@@ -273,6 +274,16 @@ class TenantDatabaseStructureIT {
             "public.good_log_2026 to nitasi_core", "select", "good_log_2026", "nitasi_core"),
         badTable("a table split into one partition for each tenant", "T8: a table partitioned by list or range on the tenant column",
             "create table fault ($tenantId, $id, $key) partition by list (tenant_id)", *isolate("fault").toTypedArray()),
+        badTable("a table split into ranges of tenants", "T8: a table partitioned by list or range on the tenant column",
+            "create table fault ($tenantId, $id, $key) partition by range (tenant_id, id)", *isolate("fault").toTypedArray()),
+        // Every role can read a table's definition, so a tenant's ID in one tells who is here.
+        onGood("an index kept for one tenant, named by its ID", idInDefinition, "index fault on public.good",
+            "create index fault on good (tenant_id, code) where tenant_id = '$tenant'", "drop index fault"),
+        onGood("a check that names a tenant by its ID", idInDefinition, "check fault on public.good",
+            "alter table good add constraint fault check (tenant_id <> '$tenant')", "alter table good drop constraint fault"),
+        onGood("a view that names a tenant by its ID", idInDefinition, "view public.fault",
+            "create view fault with (security_invoker = true) as select id from good where tenant_id = '$tenant'",
+            "drop view fault"),
 
         // ---- T2 and T10: tables the core may only read ----
         right("the core may add to the tenant table", readOnly, "INSERT on public.tenant to nitasi_core",
@@ -335,7 +346,7 @@ class TenantDatabaseStructureIT {
         Fault("a second login that is not in the core's group",
             listOf("create role $secondLogin login", "grant connect on database ${scratch.database} to $secondLogin"),
             listOf("revoke connect on database ${scratch.database} from $secondLogin", "drop role $secondLogin"),
-            "login $secondLogin: R4: the role is not a direct member of nitasi_core", "nitasi_core", asSuperuser = true),
+            "login $secondLogin: R4: the role is not a direct member of the core's group", "nitasi_core", asSuperuser = true),
         Fault("a tenant preset on the database",
             listOf("alter database ${scratch.database} set nitasi.tenant_id = '$tenant'"),
             listOf("alter database ${scratch.database} reset nitasi.tenant_id"),
