@@ -209,9 +209,12 @@ class TablePatternIT {
                 core.asTenant(clinicA) { it.update("update outbox_event set published_at = now()") }
             }
             refused("permission denied") { core.asTenant(clinicA) { it.update("delete from outbox_event") } }
-            refused("permission denied") {
-                core.asTenant(clinicA) { it.queryForObject("select count(*) from flyway_schema_history", Long::class.java) }
-            }
+            // V4: the core reads Flyway's record, to check the version of its database (step 4 of
+            // P1-01). It holds no customer data, and the core still cannot change it.
+            assertThat(core.asTenant(clinicA) { it.queryForObject("select count(*) from flyway_schema_history", Long::class.java)!! })
+                .isGreaterThanOrEqualTo(4)
+            refused("permission denied") { core.asTenant(clinicA) { it.update("delete from flyway_schema_history") } }
+            refused("permission denied") { core.asTenant(clinicA) { it.update("update flyway_schema_history set success = false") } }
         }
     }
 

@@ -18,6 +18,8 @@ import sa.nitasi.core.DatabaseRoleCheck
  *   The catalogue names a credential; the secret stays in the secrets store.
  * - C5: no function that runs as its owner, and no rule on a table. Either would let the core's
  *   reading role change what it cannot change itself.
+ * - C6: the core's group, and every role in it, cannot read the name of an owner credential. The
+ *   running core never holds an owner role's credential (rule R1), so it need not know the name.
  *
  * Each rule returns what breaks it. Run as any role that can connect to the catalogue.
  */
@@ -106,6 +108,18 @@ object CatalogueStructure {
              where $OURS
                and c.relkind in ('r', 'p', 'v', 'm', 'f')
                and a.attname ~* '(password|passwd|secret|token|private_key|api_key|jdbc|connection_string|dsn)'
+             order by 1
+            """,
+        ),
+        Rule(
+            "C6",
+            "a role of the core can read the name of an owner credential",
+            """
+            select distinct r.rolname || ' can read tenant_database.owner_credential_name'
+              from pg_roles r
+             where pg_has_role(r.oid, :group, 'MEMBER')
+               and not r.rolsuper
+               and has_column_privilege(r.oid, 'public.tenant_database'::regclass, 'owner_credential_name', 'SELECT')
              order by 1
             """,
         ),

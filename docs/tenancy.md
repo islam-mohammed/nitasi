@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 to 3 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. Steps 1 to 4 of 9 are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -326,7 +326,7 @@ reason for [Known limits](#known-limits) 2 and 3.
 | Table | Holds |
 | --- | --- |
 | Tenant | ID, short name used in the address, status, the database it lives in, and what the sign-in page shows: display name in Arabic and English, logo, languages |
-| Database | Dedicated or shared, its address, and the **name** of its credential |
+| Database | Dedicated or shared, its address, and the **names** of two credentials: the core's own login, and the owner role that runs its migrations. The core can read every column but the second |
 | Address | Web address and the tenant it belongs to |
 
 The catalogue holds no password. It names a credential, and the secret comes from the secrets
@@ -357,7 +357,7 @@ no row-level security. Its own rules, C1 to C5 in `CatalogueStructure`, are chec
 `CatalogueIT` against the real catalogue, with a planted fault for each. The owner role owns
 everything (C1). The core's group and its logins may only read, and may not pass reading on
 (C2). Everyone else holds no right (C3). No column is named for a password, key, token or
-connection string (C4). No function runs as its owner and no rule sits on a table (C5). The
+connection string (C4). No function runs as its owner and no rule sits on a table (C5). The core cannot read the name of an owner credential (C6). The
 core's login there also keeps R2, R4 and R5.
 
 The core reads the catalogue at start and refreshes it about once a minute. If the catalogue is
@@ -398,6 +398,40 @@ catalogue is back: a hospital that keeps working matters more than a suspension 
 - When the core first connects to a database it checks the version there. If it is too old, that
   tenant is not served and an alert is raised. Other tenants are unaffected.
 - A new tenant database is made by running the same set from the start.
+
+**As built (step 4).** Decided by the owner on 30 November 2026: the structure rules also run
+against each production database, at migration time.
+
+- **The catalogue is the list.** The step migrates the catalogue first, then every database that
+  the catalogue lists, in a fixed order (host, port, name). A database that is not listed is never
+  touched, and one that is listed cannot be forgotten. A catalogue that lists none is refused,
+  because it is far more likely the wrong catalogue than a cell with no customers; a new cell says
+  so with `NITASI_MIGRATE_ALLOW_NO_DATABASES=true`.
+- **Each database has its own owner credential.** The catalogue names it (`owner_credential_name`),
+  and it can never be the same name as the core's own login. The core cannot read that column (rule
+  C6): it never holds an owner credential, so it need not know the name. The step finds the secret
+  from the name: from the secrets store in production (P1-30), from `NITASI_CREDENTIAL_<NAME>_USER`
+  and `_PASSWORD` on a developer machine and in the pipeline. Two names that read the same
+  variables are refused before anything is migrated.
+- **Inspect, migrate, inspect.** A database that already has tables is inspected first, with the
+  structure rules (`TenantDatabaseStructure`, now part of the product). If it breaks one, such as
+  a lock removed by hand, nothing in it is changed, the release stops and the rules it breaks are
+  named. A new database has nothing to inspect, so it goes straight to the migrations. After the
+  migrations every database is inspected again, which is what stops a migration that makes a
+  table that leaks, and its version must be the one this build brings.
+- **The first failure stops the step.** The databases before it stay migrated and keep working,
+  and the ones after it are not touched. The message says which database, how many are on each
+  side, and why.
+- **The version check** (`SchemaVersion`) compares the newest migration in a database's record
+  with the newest one that this build brings. A database that is behind, has a failed migration or
+  has none is named. One that is ahead is fine, because each migration works with the previous
+  version of the core. The core's role may read Flyway's record for this (tenant migration V4); the
+  record holds no customer data. The migration step uses the check now. The core uses it when it
+  first connects to a database, which arrives with the routing in step 5; until then no tenant is
+  refused by it.
+- **Registering the databases.** Until step 8 creates tenants, `register-development-databases`
+  puts the local databases in the catalogue. It refuses to run unless `NITASI_REGISTER_DATABASES`
+  names them, which production never sets, and it only adds rows.
 
 ## Everything outside the database
 
@@ -460,11 +494,12 @@ P1-01.
    asked about a diagnosis that only other tenants hold, the planner answered 500 rows. Module
    code never takes a count, a size or an estimate from them, and never shows a query plan to a
    user. The tenants' IDs stay out of everything that every role can read (T8).
-9. **The structure test runs when the code is built, not in production.** It proves that the
-   migrations produce a safe database. It does not see a change that a superuser makes by hand in
-   production, and the core's own check (R6) sees only what concerns its login. Whether the
-   migration step should run the same rules against each production database is an open point for
-   the owner.
+9. **The structure rules run when the code is built and at each migration, not between
+   releases.** The build proves that the migrations produce a safe database, and the migration
+   step runs the same rules against each production database before and after it migrates it
+   (decided on 30 November 2026). A change that a superuser makes by hand between two releases is
+   found at the next one, not at once, and the core's own check (R6) sees only what concerns its
+   login. A regular inspection between releases is not built.
 10. **A foreign key added to an existing table** is checked for one tenant only (see "What module
     code has to live with"). The mark that the structure test reads does not prove that every
     tenant's rows were checked.
@@ -501,9 +536,10 @@ partitions, keys, constraints, indexes, policies, views, functions, sequences an
 on what those lists show to break rules T1 to T10, R1 to R5 or the "Not allowed" list, triggers
 and role settings included. A new table cannot merge without isolation. It cannot see what happens
 while the core runs (see [Not allowed](#not-allowed)), nor a change made by hand in production
-(known limits 9 and 10). Planted bad objects prove the test can fail, as the scanner checks
-already do. It is `TenantDatabaseStructureIT`; its rules are in `TenantDatabaseStructure`, and the
-exceptions it accepts, each with a reason, in `TenantDatabaseExceptions`. `TablePatternIT` shows
+before the next migration (known limits 9 and 10). Planted bad objects prove the test can fail, as the scanner checks
+already do. It is `TenantDatabaseStructureIT`; its rules are in `TenantDatabaseStructure`, which the
+migration step also runs against each database it migrates, and the exceptions it accepts, each
+with a reason, are in `TenantDatabaseExceptions`. `TablePatternIT` shows
 the pattern at work on the real tables, with two synthetic clinics in one database.
 
 **Isolation tests**, against a shared database with two synthetic tenants and a dedicated database
@@ -525,14 +561,14 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 ## Build order
 
 Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-to 3 are built.
+to 4 are built.
 
 | Step | What it delivers |
 | --- | --- |
 | 1 | The owner role, the group role and a login role in development and in the pipeline. Migrations become a separate step that runs as the owner; the core stops migrating at start and checks its own role. Development and the pipeline get a catalogue, a shared and a dedicated database |
 | 2 | The table pattern: the `tenant` table in tenant databases, `outbox_event` brought under the pattern, and the structure test with its planted bad objects. The rules for new tables go into `CLAUDE.md` |
 | 3 | The `tenancy` module: tenant ID, the binding and its refusal of a second one, the build rule on who may bind, and the catalogue with its own migrations |
-| 4 | The migration step takes its list of databases from the catalogue, and the version check |
+| 4 | The migration step takes its list of databases from the catalogue, inspects each one before and after migrating it (decided on 30 November 2026), and the version check |
 | 5 | Routing: a pool for each database, no tenant no connection, the tenant set at the start of each transaction, each connection cleared before another tenant uses it, the check of each database (R6), and health from the catalogue |
 | 6 | The facility and department tables, their lookup for other modules, and their change events |
 | 7 | Finding the tenant from the address, the refusals, and the place where sign-in plugs in |

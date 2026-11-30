@@ -10,7 +10,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 import sa.nitasi.core.TestDatabases.use
-import sa.nitasi.migrate.MigrationSettings
+import sa.nitasi.migrate.ExtraPolicy
+import sa.nitasi.migrate.TenantDatabaseExceptions
+import sa.nitasi.migrate.TenantDatabaseStructure
 import java.io.File
 
 /**
@@ -413,13 +415,12 @@ class TenantDatabaseStructureIT {
 
     @Test
     fun `every migrated tenant database keeps the rules`() {
-        val settings = MigrationSettings.from(TestDatabases::setting)
-
-        settings.databaseUrls.forEach { url ->
-            val problems = TestDatabases.connect(url, settings.user, settings.password)
+        TestDatabases.registeredDatabases().forEach { database ->
+            val owner = TestDatabases.owner(database)
+            val problems = TestDatabases.connect(database.url, owner.user, owner.password)
                 .use { TenantDatabaseStructure.findProblems(it) }
 
-            assertThat(problems).describedAs(MigrationSettings.describe(url)).isEmpty()
+            assertThat(problems).describedAs(database.toString()).isEmpty()
         }
     }
 

@@ -2,6 +2,12 @@ package sa.nitasi.core
 
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.SingleConnectionDataSource
+import sa.nitasi.migrate.Credential
+import sa.nitasi.migrate.CredentialSource
+import sa.nitasi.migrate.EnvironmentCredentials
+import sa.nitasi.migrate.MigrationSettings
+import sa.nitasi.migrate.Register
+import sa.nitasi.migrate.RegisteredDatabase
 
 /**
  * Connections for the integration tests. Every setting comes from the environment, as in the
@@ -17,6 +23,19 @@ object TestDatabases {
             ?: error("$name is not set. Run with -Plocal on a developer machine.")
 
     val adminUrl: String get() = setting("NITASI_TEST_ADMIN_DB_URL")
+
+    /** The migration step's settings, as the pipeline gives them. */
+    fun migrationSettings(): MigrationSettings = MigrationSettings.from { System.getenv(it) }
+
+    /** Where the step finds the owner credential that the register names. */
+    val ownerCredentials: CredentialSource = EnvironmentCredentials { System.getenv(it) }
+
+    /** The databases that the real catalogue lists, as the migration step reads them. */
+    fun registeredDatabases(): List<RegisteredDatabase> =
+        migrationSettings().let { Register.databases(it.catalogueUrl, it.catalogueUser, it.cataloguePassword) }
+
+    /** The owner role's login for a database that the real catalogue lists. */
+    fun owner(database: RegisteredDatabase): Credential = ownerCredentials.owner(database.ownerCredentialName)
 
     /** The same server as [url], another database on it. */
     fun urlFor(url: String, database: String): String {

@@ -153,11 +153,16 @@ jobs:
           timeout 90 sh -c 'until docker exec db pg_isready -h 127.0.0.1 -U nitasi -d nitasi; do sleep 2; done'
           docker exec -i -e NITASI_DEV_ROLE_PASSWORD="$PASSWORD" db \
             psql -v ON_ERROR_STOP=1 -U nitasi -d nitasi < database/dev-setup.sql
-          docker run --rm --network host --read-only --tmpfs /tmp --cap-drop ALL \
-            -e NITASI_MIGRATE_CATALOGUE_URL="$DB/nitasi_catalogue" \
-            -e NITASI_MIGRATE_DB_URLS="$DB/nitasi_shared_01,$DB/nitasi_dedicated_01" \
-            -e NITASI_MIGRATE_DB_USER=nitasi_owner -e NITASI_MIGRATE_DB_PASSWORD="$PASSWORD" \
-            nitasi/core:amd64 migrate
+          # The step reads its databases from the catalogue. Until step 8 of P1-01 creates tenants,
+          # the two local databases are registered first, by the image itself.
+          for command in register-development-databases migrate; do
+            docker run --rm --network host --read-only --tmpfs /tmp --cap-drop ALL \
+              -e NITASI_MIGRATE_CATALOGUE_URL="$DB/nitasi_catalogue" \
+              -e NITASI_MIGRATE_CATALOGUE_USER=nitasi_owner -e NITASI_MIGRATE_CATALOGUE_PASSWORD="$PASSWORD" \
+              -e NITASI_CREDENTIAL_LOCAL_OWNER_USER=nitasi_owner -e NITASI_CREDENTIAL_LOCAL_OWNER_PASSWORD="$PASSWORD" \
+              -e NITASI_REGISTER_DATABASES=shared:nitasi_shared_01,dedicated:nitasi_dedicated_01 \
+              nitasi/core:amd64 "$command"
+          done
           docker run --detach --name app --network host --read-only --tmpfs /tmp --cap-drop ALL \
             -e NITASI_DB_URL="$DB/nitasi_shared_01" \
             -e NITASI_DB_USER=nitasi_core_shared_01 -e NITASI_DB_PASSWORD="$PASSWORD" nitasi/core:amd64
