@@ -79,6 +79,12 @@ val localDatabases: Map<String, String> = run {
         "NITASI_DB_URL" to "jdbc:postgresql://$host:5432/nitasi_shared_01",
         "NITASI_DB_USER" to "nitasi_core_shared_01",
         "NITASI_DB_PASSWORD" to password,
+        // The core's login to the catalogue. The tests use it; the core reads the catalogue
+        // from step 5 of P1-01.
+        "NITASI_CATALOGUE_DB_URL" to "jdbc:postgresql://$host:5432/nitasi_catalogue",
+        "NITASI_CATALOGUE_DB_USER" to "nitasi_core_catalogue",
+        "NITASI_CATALOGUE_DB_PASSWORD" to password,
+        "NITASI_MIGRATE_CATALOGUE_URL" to "jdbc:postgresql://$host:5432/nitasi_catalogue",
         "NITASI_MIGRATE_DB_URLS" to listOf("nitasi_shared_01", "nitasi_dedicated_01")
             .joinToString(",") { "jdbc:postgresql://$host:5432/$it" },
         "NITASI_MIGRATE_DB_USER" to "nitasi_owner",
@@ -90,10 +96,11 @@ val localDatabases: Map<String, String> = run {
 }
 val useLocalDatabases = providers.gradleProperty("local").isPresent
 
-// The migration step: brings every tenant database to the current version as the owner role.
-// The running core cannot change tables. Needs the NITASI_MIGRATE_DB_* variables, or -Plocal.
+// The migration step: brings the catalogue and every tenant database to the current version as
+// the owner role. The running core cannot change tables. Needs the NITASI_MIGRATE_* variables,
+// or -Plocal.
 val migrate by tasks.registering(JavaExec::class) {
-    description = "Migrates the tenant databases as the owner role."
+    description = "Migrates the catalogue and the tenant databases as the owner role."
     group = "database"
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass = "sa.nitasi.core.NitasiCoreApplicationKt"

@@ -31,7 +31,35 @@ class MigrationStepIT {
     }
 
     @Test
+    fun `the catalogue is migrated with its own migrations, and has none of a tenant database's tables`() {
+        TestDatabases.connect(settings.catalogueUrl, settings.user, settings.password).use { owner ->
+            val tables = owner.queryForList(
+                "select tablename from pg_tables where schemaname = 'public' order by 1",
+                String::class.java,
+            )
+            assertThat(tables).containsExactly("flyway_schema_history", "tenant", "tenant_address", "tenant_database")
+        }
+    }
+
+    @Test
+    fun `each set of migrations is refused on the other's database, and changes nothing there`() {
+        val tenantDatabase = settings.databaseUrls.first()
+        fun history(url: String) = TestDatabases.connect(url, settings.user, settings.password).use {
+            it.queryForList("select checksum::text || ' ' || script from flyway_schema_history order by installed_rank", String::class.java)
+        }
+        val before = history(settings.catalogueUrl) to history(tenantDatabase)
+
+        assertThatThrownBy { TenantMigrations.migrate(settings.catalogueUrl, settings.user, settings.password) }
+            .hasMessageContaining("Validate failed")
+        assertThatThrownBy { CatalogueMigrations.migrate(tenantDatabase, settings.user, settings.password) }
+            .hasMessageContaining("Validate failed")
+
+        assertThat(history(settings.catalogueUrl) to history(tenantDatabase)).isEqualTo(before)
+    }
+
+    @Test
     fun `running it again changes nothing`() {
+        assertThat(CatalogueMigrations.migrate(settings.catalogueUrl, settings.user, settings.password)).isZero()
         settings.databaseUrls.forEach { url ->
             assertThat(TenantMigrations.migrate(url, settings.user, settings.password))
                 .describedAs(url)

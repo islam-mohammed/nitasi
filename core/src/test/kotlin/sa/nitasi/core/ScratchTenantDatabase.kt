@@ -13,8 +13,13 @@ import java.util.UUID
  * core, a member of nitasi_core and the only role besides the owner that may connect.
  *
  * Tests plant faults and synthetic tenants here, never in the development databases.
+ *
+ * [migrate] builds the tables; given the catalogue's migrations, this is a scratch catalogue.
  */
-class ScratchTenantDatabase(name: String) {
+class ScratchTenantDatabase(
+    name: String,
+    private val migrate: (url: String, user: String, password: String) -> Int = TenantMigrations::migrate,
+) {
 
     val database = "nitasi_${name}_scratch"
     val owner = "nitasi_${name}_owner"
@@ -34,7 +39,7 @@ class ScratchTenantDatabase(name: String) {
             admin.execute("revoke connect, temporary on database $database from public")
             admin.execute("grant connect on database $database to $login")
         }
-        TenantMigrations.migrate(url, owner, password)
+        migrate(url, owner, password)
     }
 
     fun remove() {

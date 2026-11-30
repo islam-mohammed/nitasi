@@ -1,0 +1,67 @@
+package sa.nitasi.core.tenancy
+
+import com.tngtech.archunit.core.domain.JavaClasses
+
+/**
+ * The places in the core's own code that may bind a tenant (docs/tenancy.md, "Carrying the
+ * tenant inside the core"). A wrong binding defeats both barriers between customers (known limit
+ * 2), so each place is listed here with what it binds from, and a change to this list is a
+ * change that the owner reviews.
+ *
+ * Tests may bind a tenant anywhere; they are not part of the running core.
+ */
+object TenantBindingPlaces {
+
+    /** Fully qualified class name to the place it is. None yet: step 7 adds the web request. */
+    val listed: List<BindingPlace> = emptyList()
+}
+
+/** One class that may bind a tenant, which of the design's places it is, and why. */
+data class BindingPlace(val className: String, val place: Place, val reason: String) {
+    init {
+        require(reason.isNotBlank()) { "$className needs a reason to bind a tenant" }
+    }
+
+    /** The places that the design allows, with where each takes the tenant from. */
+    enum class Place(val tenantFrom: String) {
+        WEB_REQUEST("the sign-in token, checked against the web address"),
+        EVENT_CONSUMER("the event's envelope"),
+        WORKFLOW_ACTIVITY("the workflow's input"),
+        SCHEDULED_JOB_RUNNER("the catalogue: the job runs once for each tenant, each in its own transaction"),
+    }
+}
+
+/**
+ * The build rule. Finds every class that uses [TenantBinder] in [classes], and names each one
+ * that is not in [listed]. Also names a listed class that no longer exists or no longer binds, so
+ * the list cannot grow stale and excuse a class written later under the same name.
+ *
+ * Any use counts, not only a call: a reference to the function or to the object would let the
+ * class hand the binder to code that is not listed. A lambda or an object written inside a class
+ * is compiled to a class of its own (`Outer$...`); it is counted as the class it is written in.
+ */
+object TenantBindingRule {
+
+    private val binder: String = TenantBinder::class.java.name
+
+    /** The file in the tenancy module that holds the binding itself. */
+    private val own: Set<String> = setOf(binder, "sa.nitasi.core.tenancy.TenantBindingKt")
+
+    fun findProblems(classes: JavaClasses, listed: List<BindingPlace>): List<String> {
+        val binders: Map<String, List<String>> = classes
+            .flatMap { it.directDependenciesFromSelf }
+            .filter { it.targetClass.name == binder }
+            .map { it.originClass.name.substringBefore('$') to it.description }
+            .filter { (origin, _) -> origin !in own }
+            .groupBy({ it.first }, { it.second })
+        val allowed = listed.map { it.className }.toSet()
+        val known = classes.map { it.name.substringBefore('$') }.toSet()
+
+        val unlisted = binders.filterKeys { it !in allowed }.map { (origin, uses) ->
+            "binds a tenant but is not a listed place: $origin (${uses.first()})"
+        }
+        val missing = allowed.filter { it !in known }.map { "listed as a place that binds a tenant, but there is no such class: $it" }
+        val idle = allowed.filter { it in known && it !in binders }.map { "listed as a place that binds a tenant, but it binds none: $it" }
+        return (unlisted + missing + idle).sorted()
+    }
+}

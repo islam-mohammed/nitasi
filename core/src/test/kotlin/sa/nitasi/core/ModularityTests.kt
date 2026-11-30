@@ -24,6 +24,7 @@ class ModularityTests {
     @Test
     fun `every core module named in the architecture exists`() {
         val expected = listOf(
+            "tenancy",
             "patients",
             "scheduling",
             "clinical",
