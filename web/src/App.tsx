@@ -13,20 +13,20 @@ export function App() {
   }, [language]);
 
   return (
-    <main className="shell">
-      <header className="shell__header">
-        <h1 className="shell__name">{text.productName}</h1>
+    <main className="mx-auto box-content max-w-3xl px-6 py-12">
+      <header className="flex items-center justify-between gap-4">
+        <h1 className="text-4xl/[1.6] font-bold">{text.productName}</h1>
         <button
           type="button"
-          className="shell__language"
+          className="cursor-pointer rounded-lg border border-current px-3.5 py-1.5"
           aria-label={text.switchLanguageLabel}
           onClick={() => setLanguage(otherLanguage(language))}
         >
           {text.switchLanguage}
         </button>
       </header>
-      <p className="shell__tagline">{text.tagline}</p>
-      <p className="shell__status">{text.status}</p>
+      <p className="mt-2 mb-6 text-lg/[1.6] opacity-80">{text.tagline}</p>
+      <p className="my-4">{text.status}</p>
     </main>
   );
 }

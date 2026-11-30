@@ -1,50 +1,24 @@
 /*
- * Layout uses logical properties only (inline-start, inline-end, block-start…),
- * never left or right. The same rules then serve Arabic and English.
+ * Styling is Tailwind CSS, written as classes in the components. This file holds only what every
+ * screen shares: the Tailwind import, the design tokens (@theme) and a few base rules. The design
+ * tokens and shared components come with the design system (P1-22).
+ *
+ * Arabic is the default and reads right to left, so layout uses logical classes only: ms- and me-,
+ * ps- and pe-, text-start and text-end, never left or right. `npm run lint` enforces it.
  */
+@import 'tailwindcss';
 
-:root {
-  color-scheme: light dark;
-  font-family: system-ui, 'Segoe UI', Tahoma, sans-serif;
-  line-height: 1.6;
+/* Tailwind makes CSS for every class name it finds. Tests mention classes that no screen uses,
+   some of them wrong on purpose, so they are not read. */
+@source not './**/*.test.{ts,tsx}';
+
+@theme {
+  --font-sans: system-ui, 'Segoe UI', Tahoma, sans-serif;
 }
 
-body {
-  margin: 0;
-}
-
-.shell {
-  max-inline-size: 48rem;
-  margin-inline: auto;
-  padding-block: 3rem;
-  padding-inline: 1.5rem;
-}
-
-.shell__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.shell__name {
-  margin: 0;
-  font-size: 2.25rem;
-}
-
-.shell__language {
-  font: inherit;
-  padding-block: 0.4rem;
-  padding-inline: 0.9rem;
-  border: 1px solid currentColor;
-  border-radius: 0.5rem;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.shell__tagline {
-  margin-block: 0.5rem 1.5rem;
-  font-size: 1.125rem;
-  opacity: 0.8;
+@layer base {
+  :root {
+    color-scheme: light dark;
+    line-height: 1.6;
+  }
 }

@@ -151,7 +151,12 @@ grant select, insert, update on example to nitasi_core;
 
 - Arabic is the default language and reads right to left. English reads left to right.
 - Every user-visible string comes from `web/src/i18n.ts`, in both languages.
-- Use CSS logical properties (`margin-inline-start`, never `margin-left`).
+- Style with Tailwind CSS classes in the components. `web/src/styles.css` holds only the
+  Tailwind import, design tokens and base rules. Do not add another styling tool.
+- Use logical classes and properties: `ms-4`, `pe-2`, `text-start` and
+  `margin-inline-start`, never `ml-4`, `pr-2`, `text-left` or `margin-left`. `npm run lint`
+  refuses the left and right forms and any class that Tailwind does not know. Never build a class
+  name from pieces: Tailwind makes CSS only for names it finds written out.
 - Each screen gets a test in Arabic and in English.
 
 ## Dependencies

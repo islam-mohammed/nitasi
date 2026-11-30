@@ -27,7 +27,7 @@ This page is the short version for anyone working in the code.
 | Database | PostgreSQL; one database per hospital, a shared one for small clinics |
 | Events | Outbox table in PostgreSQL feeding Apache Kafka |
 | Long-running work | Temporal |
-| Web | React and TypeScript, right-to-left first |
+| Web | React and TypeScript, styled with Tailwind CSS, right-to-left first |
 | Mobile | React Native |
 | AI services | Python, behind a single AI gateway |
 | Sign-in and access | Keycloak and a policy engine |
