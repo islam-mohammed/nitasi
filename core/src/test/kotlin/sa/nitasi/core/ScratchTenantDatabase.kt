@@ -27,7 +27,11 @@ class ScratchTenantDatabase(
 
     // Made up for each run and never written down: it protects only this database.
     private val password = UUID.randomUUID().toString()
-    private val url get() = TestDatabases.urlFor(TestDatabases.adminUrl, database)
+    val jdbcUrl get() = TestDatabases.urlFor(TestDatabases.adminUrl, database)
+    private val url get() = jdbcUrl
+
+    /** The owner role's login, which the migration step uses. */
+    val ownerCredential get() = sa.nitasi.migrate.Credential(owner, password)
 
     fun create() {
         remove()

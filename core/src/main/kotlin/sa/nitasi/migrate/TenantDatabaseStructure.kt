@@ -1,10 +1,11 @@
-package sa.nitasi.core
+package sa.nitasi.migrate
 
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.SingleConnectionDataSource
+import sa.nitasi.core.DatabaseRoleCheck
 
 /**
  * What a tenant database may hold besides tables that follow the pattern in docs/tenancy.md.

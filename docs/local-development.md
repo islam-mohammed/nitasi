@@ -71,13 +71,29 @@ The core no longer changes the database when it starts. Migrate first, then star
 
 ```sh
 cd core
-./gradlew migrate -Plocal                       # as nitasi_owner: the catalogue, then both tenant databases
+./gradlew migrate -Plocal                       # as nitasi_owner: the catalogue, then every database it lists
 SPRING_PROFILES_ACTIVE=local ./gradlew bootRun  # as nitasi_core_shared_01
 ./gradlew integrationTest -Plocal               # migrates first, then runs the tests
 ```
 
 `-Plocal` fills in the local addresses and logins. Without it, every setting comes from the
 `NITASI_*` environment variables, as in the pipeline.
+
+**The databases come from the catalogue.** The step migrates the catalogue, reads the list of
+databases from it, and migrates each one, as the owner role that the catalogue names for it. It
+inspects each database before it changes it, and stops if one breaks the rules in
+[tenancy.md](tenancy.md). Until step 8 of P1-01 can create tenants, `-Plocal` first runs
+`./gradlew registerDevelopmentDatabases`, which adds the two local databases to the catalogue if
+they are not there. It never changes or removes a row.
+
+The settings the step reads, all set by `-Plocal`:
+
+| Variable | What it is |
+| --- | --- |
+| `NITASI_MIGRATE_CATALOGUE_URL`, `_USER`, `_PASSWORD` | The catalogue and its owner role |
+| `NITASI_CREDENTIAL_LOCAL_OWNER_USER`, `_PASSWORD` | The owner role of every tenant database. `local/owner` is the credential name that the catalogue holds; the variables are its name in capitals, with every other character an underscore |
+| `NITASI_REGISTER_DATABASES`, `NITASI_REGISTER_DB_HOST` | Only for `registerDevelopmentDatabases`: which databases to add, and where they are |
+| `NITASI_MIGRATE_ALLOW_NO_DATABASES` | `true` lets a catalogue that lists no database pass. For a new cell; not set here |
 
 If the core refuses to start with "breaks the rules in docs/tenancy.md", its login could get
 round the protection between customers. Either it was given the wrong login, such as the

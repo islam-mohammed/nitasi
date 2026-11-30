@@ -2,6 +2,7 @@ package sa.nitasi.core
 
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
+import sa.nitasi.migrate.runDevelopmentRegistration
 import sa.nitasi.migrate.runMigrationStep
 
 /**
@@ -19,9 +20,9 @@ class NitasiCoreApplication
  * (see [runMigrationStep]). The same image does both, so what was tested is what migrates.
  */
 fun main(args: Array<String>) {
-    if (args.firstOrNull() == "migrate") {
-        runMigrationStep(args.drop(1).toTypedArray())
-        return
+    when (args.firstOrNull()) {
+        "migrate" -> runMigrationStep(args.drop(1).toTypedArray())
+        "register-development-databases" -> runDevelopmentRegistration(args.drop(1).toTypedArray())
+        else -> runApplication<NitasiCoreApplication>(*args)
     }
-    runApplication<NitasiCoreApplication>(*args)
 }

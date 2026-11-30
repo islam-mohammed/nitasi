@@ -90,6 +90,10 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
 - Read the current tenant with `CurrentTenant`. Bind one with `TenantBinder` only in a place
   listed in `TenantBindingPlaces`; adding a place needs the owner's agreement. Work handed to
   another thread has no tenant; let it fail rather than give it one.
+- The migration step reads the databases to migrate from the catalogue, and inspects each one
+  with the structure rules before and after it changes it. Register a database in the catalogue;
+  never list one in a setting. The catalogue holds the name of each owner credential, never the
+  secret.
 - Migrations run in a separate step as the owner role (`migrate`). The running core logs in as
   its own role, cannot change tables, and refuses to start if that role could get round the
   protection between customers (`docs/tenancy.md`, rules R1 to R5). Never give the core the

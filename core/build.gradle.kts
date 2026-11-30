@@ -85,10 +85,14 @@ val localDatabases: Map<String, String> = run {
         "NITASI_CATALOGUE_DB_USER" to "nitasi_core_catalogue",
         "NITASI_CATALOGUE_DB_PASSWORD" to password,
         "NITASI_MIGRATE_CATALOGUE_URL" to "jdbc:postgresql://$host:5432/nitasi_catalogue",
-        "NITASI_MIGRATE_DB_URLS" to listOf("nitasi_shared_01", "nitasi_dedicated_01")
-            .joinToString(",") { "jdbc:postgresql://$host:5432/$it" },
-        "NITASI_MIGRATE_DB_USER" to "nitasi_owner",
-        "NITASI_MIGRATE_DB_PASSWORD" to password,
+        "NITASI_MIGRATE_CATALOGUE_USER" to "nitasi_owner",
+        "NITASI_MIGRATE_CATALOGUE_PASSWORD" to password,
+        // The owner credential that the register names for each database (local/owner).
+        "NITASI_CREDENTIAL_LOCAL_OWNER_USER" to "nitasi_owner",
+        "NITASI_CREDENTIAL_LOCAL_OWNER_PASSWORD" to password,
+        // Which databases `registerDevelopmentDatabases` puts in the register, and where they are.
+        "NITASI_REGISTER_DATABASES" to "shared:nitasi_shared_01,dedicated:nitasi_dedicated_01",
+        "NITASI_REGISTER_DB_HOST" to host,
         "NITASI_TEST_ADMIN_DB_URL" to "jdbc:postgresql://$host:5432/nitasi",
         "NITASI_TEST_ADMIN_DB_USER" to "nitasi",
         "NITASI_TEST_ADMIN_DB_PASSWORD" to password,
@@ -96,16 +100,34 @@ val localDatabases: Map<String, String> = run {
 }
 val useLocalDatabases = providers.gradleProperty("local").isPresent
 
-// The migration step: brings the catalogue and every tenant database to the current version as
-// the owner role. The running core cannot change tables. Needs the NITASI_MIGRATE_* variables,
-// or -Plocal.
+// Puts the local databases in the catalogue's register, which the migration step reads. For a
+// developer machine and the pipeline; until step 8 of P1-01 there is no other way to register one.
+val registerDevelopmentDatabases by tasks.registering(JavaExec::class) {
+    description = "Registers the local databases in the catalogue (development and pipeline only)."
+    group = "database"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "sa.nitasi.core.NitasiCoreApplicationKt"
+    args("register-development-databases")
+    if (useLocalDatabases) environment(localDatabases)
+}
+
+// The migration step: brings the catalogue and every database that it lists to the current
+// version as the owner role. The running core cannot change tables. Needs the NITASI_MIGRATE_*
+// and NITASI_CREDENTIAL_* variables, or -Plocal.
 val migrate by tasks.registering(JavaExec::class) {
+    dependsOn(registerDevelopmentDatabases)
     description = "Migrates the catalogue and the tenant databases as the owner role."
     group = "database"
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass = "sa.nitasi.core.NitasiCoreApplicationKt"
     args("migrate")
     if (useLocalDatabases) environment(localDatabases)
+}
+
+// Registering is for development: it runs only with -Plocal, or where the pipeline names the
+// databases to register.
+registerDevelopmentDatabases.configure {
+    onlyIf { useLocalDatabases || System.getenv("NITASI_REGISTER_DATABASES") != null }
 }
 
 // Tests that need a running PostgreSQL. Run with `./gradlew integrationTest`. The databases are

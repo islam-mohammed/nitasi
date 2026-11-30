@@ -15,7 +15,6 @@ import sa.nitasi.core.ScratchTenantDatabase
 import sa.nitasi.core.TestDatabases
 import sa.nitasi.core.TestDatabases.use
 import sa.nitasi.migrate.CatalogueMigrations
-import sa.nitasi.migrate.MigrationSettings
 
 /**
  * The catalogue (docs/tenancy.md, "Where data lives"): the real one in development and the
@@ -39,15 +38,15 @@ class CatalogueIT {
 
     @Test
     fun `the catalogue is migrated, and its tables belong to the owner role`() {
-        val settings = MigrationSettings.from(TestDatabases::setting)
-        TestDatabases.connect(settings.catalogueUrl, settings.user, settings.password).use { owner ->
+        val settings = TestDatabases.migrationSettings()
+        TestDatabases.connect(settings.catalogueUrl, settings.catalogueUser, settings.cataloguePassword).use { owner ->
             tables.forEach { table ->
                 val tableOwner = owner.queryForObject(
                     "select pg_get_userbyid(relowner) from pg_class where oid = to_regclass(?)",
                     String::class.java,
                     "public.$table",
                 )
-                assertThat(tableOwner).describedAs(table).isEqualTo(settings.user)
+                assertThat(tableOwner).describedAs(table).isEqualTo(settings.catalogueUser)
             }
             assertThat(CatalogueStructure.findProblems(owner)).isEmpty()
         }
@@ -57,8 +56,11 @@ class CatalogueIT {
     fun `the core's login to the catalogue keeps the role rules, and can only read`() {
         coreLogin().use { core ->
             assertThat(DatabaseRoleCheck.findProblems(core)).isEmpty()
+            core.queryForList("select id, kind, host, port, database_name, credential_name from tenant_database limit 1")
+            assertRefused(core, "select owner_credential_name from tenant_database")
+            assertRefused(core, "select * from tenant_database")
             tables.forEach { table ->
-                core.queryForList("select * from $table limit 1")
+                if (table != "tenant_database") core.queryForList("select * from $table limit 1")
                 assertRefused(core, "delete from $table")
                 assertRefused(core, "truncate $table")
             }
@@ -114,18 +116,29 @@ class CatalogueIT {
             "credential_name" to "user:hunter2@db",
             "credential_name" to "Hunter2!",
             "credential_name" to "",
+            "owner_credential_name" to "nitasi/db?password=hunter2",
+            "owner_credential_name" to "Hunter2!",
+            "owner_credential_name" to "",
+            // The owner role's credential is never the core's own login (rule R1).
+            "owner_credential_name" to "nitasi/db/scratch",
             "host" to "jdbc:postgresql://db",
             "host" to "db:5432",
             "host" to "DB.example.sa",
             "database_name" to "nitasi;drop",
             "database_name" to "Nitasi",
         ).forEach { (column, value) ->
-            val values = mutableMapOf("host" to "db.example.sa", "database_name" to "scratch_names", "credential_name" to "nitasi/db/scratch")
+            val values = mutableMapOf(
+                "host" to "db.example.sa",
+                "database_name" to "scratch_names",
+                "credential_name" to "nitasi/db/scratch",
+                "owner_credential_name" to "nitasi/owner/scratch",
+            )
             values[column] = value
             assertRefused(
                 owner,
-                "insert into tenant_database (kind, host, database_name, credential_name) " +
-                    "values ('shared', '${values["host"]}', '${values["database_name"]}', '${values["credential_name"]}')",
+                "insert into tenant_database (kind, host, database_name, credential_name, owner_credential_name) " +
+                    "values ('shared', '${values["host"]}', '${values["database_name"]}', '${values["credential_name"]}', " +
+                    "'${values["owner_credential_name"]}')",
                 "check constraint",
             )
         }
@@ -214,6 +227,13 @@ class CatalogueIT {
         Fault("the core's group may add tenants", "grant insert on tenant to nitasi_core", "revoke insert on tenant from nitasi_core", "C2", "public.tenant"),
         Fault("the core's login may change addresses", "grant update on tenant_address to ${scratch.login}", "revoke update on tenant_address from ${scratch.login}", "C2", "${scratch.login} on public.tenant_address"),
         Fault("the core's group may pass reading on", "grant select on tenant to nitasi_core with grant option", "revoke grant option for select on tenant from nitasi_core", "C2", "public.tenant"),
+        Fault(
+            "the core's group may read the name of an owner credential",
+            "grant select (owner_credential_name) on tenant_database to nitasi_core",
+            "revoke select (owner_credential_name) on tenant_database from nitasi_core",
+            "C6",
+            "tenant_database.owner_credential_name",
+        ),
         Fault("everyone may read the databases", "grant select on tenant_database to public", "revoke select on tenant_database from public", "C3", "public.tenant_database (SELECT)"),
         Fault("a column for a password", "alter table tenant_database add column db_password text", "alter table tenant_database drop column db_password", "C4", "tenant_database.db_password"),
         Fault("a connection string", "alter table tenant_database add column jdbc_url text", "alter table tenant_database drop column jdbc_url", "C4", "tenant_database.jdbc_url"),
@@ -278,11 +298,13 @@ class CatalogueIT {
 
     private fun database(owner: JdbcTemplate, kind: String, name: String): String =
         owner.queryForObject(
-            "insert into tenant_database (kind, host, database_name, credential_name) values (?, 'db.example.sa', ?, ?) returning id::text",
+            "insert into tenant_database (kind, host, database_name, credential_name, owner_credential_name) " +
+                "values (?, 'db.example.sa', ?, ?, ?) returning id::text",
             String::class.java,
             kind,
             name,
             "nitasi/db/$name",
+            "nitasi/owner/$name",
         )!!
 
     private fun tenantSql(shortName: String, database: String, kind: String, vararg changes: Pair<String, String>): String {
