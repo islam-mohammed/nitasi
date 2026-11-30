@@ -159,6 +159,32 @@ grant select, insert, update on example to nitasi_core;
   name from pieces: Tailwind makes CSS only for names it finds written out.
 - Each screen gets a test in Arabic and in English.
 
+## Design Principles
+
+- Design every screen as a top product designer would: elegant, creative, calm, with a healthcare
+  look and feel, never a generic template.
+- Take colours, fonts and spacing from shared tokens, never typed into a screen.
+- Creativity never hides or delays clinical information.
+- Keep status colours for their meaning, and never rely on colour alone.
+- Design in Arabic first, readable in light and dark, usable by keyboard and touch.
+- Give every screen its empty, loading and error states.
+- Never copy another product's design.
+
+## Execution & Layout Constraints
+
+- Layout & Direction: Default to RTL (`dir="rtl"`), mirror navigation and alignment cleanly, and
+  isolate LTR tokens (codes, timestamps, numbers, mixed terms) so punctuation and reading order
+  stay intact.
+- Tokens & Styling: Reference only existing design tokens/theme variables and approved UI
+  primitives; do not hardcode hex colors, raw pixel spacing, or ad-hoc font sizes.
+- Information Hierarchy: Surface critical clinical data, alerts, and primary actions above the
+  fold with clear visual hierarchy and scannable grouping.
+- States & Accessibility: Include distinct loading (skeletons), empty (clear next step), and error
+  (clear reason + recovery/retry action) states; pair every status color with an icon, badge, or
+  text label; ensure visible focus rings and touch-friendly hit targets.
+- Scope: Deliver modular, clean UI code for the requested screen and its states without altering
+  unrelated files or inventing unrequested dependencies.
+
 ## Dependencies
 
 - Pin GitHub Actions to a full commit ID, with the version in a comment.
