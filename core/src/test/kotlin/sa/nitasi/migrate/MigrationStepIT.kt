@@ -55,13 +55,13 @@ class MigrationStepIT {
 
     @Test
     fun `the core's own login can check the version of its database`() {
-        val core = TestDatabases.connect(
-            TestDatabases.setting("NITASI_DB_URL"),
-            TestDatabases.setting("NITASI_DB_USER"),
-            TestDatabases.setting("NITASI_DB_PASSWORD"),
-        )
+        databases.forEach { database ->
+            val core = TestDatabases.core(database)
 
-        core.use { assertThat(SchemaVersion.problem(it)).isNull() }
+            TestDatabases.connect(database.url, core.user, core.password).use {
+                assertThat(SchemaVersion.problem(it)).describedAs(database.toString()).isNull()
+            }
+        }
     }
 
     @Test
@@ -128,11 +128,8 @@ class MigrationStepIT {
     @Test
     fun `refuses to migrate as the core's login role`() {
         assertThatThrownBy {
-            TenantMigrations.migrate(
-                TestDatabases.setting("NITASI_DB_URL"),
-                TestDatabases.setting("NITASI_DB_USER"),
-                TestDatabases.setting("NITASI_DB_PASSWORD"),
-            )
+            val core = TestDatabases.core(databases.first())
+            TenantMigrations.migrate(databases.first().url, core.user, core.password)
         }.hasMessageContaining("does not own the database")
     }
 }

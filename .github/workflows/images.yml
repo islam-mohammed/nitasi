@@ -138,9 +138,10 @@ jobs:
         working-directory: web
         run: npm sbom --package-lock-only --omit=dev --sbom-format cyclonedx > ../out/npm.cdx.json
 
-      # As in production: the image migrates the databases as the owner role, then the core starts
-      # as its own role, which cannot change tables and is checked by the core before it serves.
-      - name: Migrate a database with the image, start the core and require that it is ready
+      # As in production: the image migrates the databases as the owner role. Then the core
+      # starts, reads the catalogue, and logs in to each database as its own role there, which
+      # cannot change tables and which the core checks before it serves that database.
+      - name: Migrate the databases with the image, start the core and require that it serves them
         if: matrix.image == 'core'
         env:
           # A throwaway database that exists only for this job. Not a secret.
@@ -164,9 +165,25 @@ jobs:
               nitasi/core:amd64 "$command"
           done
           docker run --detach --name app --network host --read-only --tmpfs /tmp --cap-drop ALL \
-            -e NITASI_DB_URL="$DB/nitasi_shared_01" \
-            -e NITASI_DB_USER=nitasi_core_shared_01 -e NITASI_DB_PASSWORD="$PASSWORD" nitasi/core:amd64
+            -e NITASI_CATALOGUE_DB_URL="$DB/nitasi_catalogue" \
+            -e NITASI_CATALOGUE_DB_USER=nitasi_core_catalogue -e NITASI_CATALOGUE_DB_PASSWORD="$PASSWORD" \
+            -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER=nitasi_core_shared_01 \
+            -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_PASSWORD="$PASSWORD" \
+            -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER=nitasi_core_dedicated_01 \
+            -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD="$PASSWORD" \
+            -e NITASI_DB_SSL_MODE=disable nitasi/core:amd64
+          # Ready means that the core has read the catalogue.
           if ! timeout 120 sh -c 'until curl -fsS http://localhost:8080/actuator/health/readiness | grep -q UP; do sleep 2; done'; then
+            docker logs app
+            exit 1
+          fi
+          # Soon after it starts, the core checks each database that the catalogue lists: its own
+          # login there and the database's version. Both must pass, and none may be refused.
+          if ! timeout 60 sh -c 'until [ "$(docker logs app 2>&1 | grep -c "passed its check and is served")" -ge 2 ]; do sleep 2; done'; then
+            docker logs app
+            exit 1
+          fi
+          if docker logs app 2>&1 | grep -q "is not served"; then
             docker logs app
             exit 1
           fi

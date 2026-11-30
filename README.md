@@ -75,7 +75,7 @@ npm run dev
 | Command | What it checks | Needs a database |
 | --- | --- | --- |
 | `cd core && ./gradlew check` | Compiles, unit tests, module boundaries | No |
-| `cd core && ./gradlew integrationTest -Plocal` | Migrates the databases, then starts the service against PostgreSQL as its own role. Checks the database roles, that every table keeps customers apart, and that two synthetic clinics cannot reach each other's rows | Yes |
+| `cd core && ./gradlew integrationTest -Plocal` | Migrates the databases, then starts the service against PostgreSQL as its own role. Checks the database roles, that every table keeps customers apart, that two synthetic clinics cannot reach each other's rows, and that each customer's work is given a connection to its own database and to no other | Yes |
 | `cd web && npm run lint` | Code rules | No |
 | `cd web && npm run typecheck` | Types | No |
 | `cd web && npm test` | Screens behave correctly in Arabic and English | No |

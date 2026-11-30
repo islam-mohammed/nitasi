@@ -2,10 +2,16 @@
 # the repository root. Activate with SPRING_PROFILES_ACTIVE=local. Never use this profile outside
 # a laptop. Migrate first with `./gradlew migrate -Plocal`.
 # NITASI_DB_HOST is "postgres" inside the dev container and defaults to localhost elsewhere.
-spring:
-  datasource:
-    # The shared database, as the core's own login role there. Routing to each tenant's
-    # database arrives in step 5 of P1-01.
-    url: jdbc:postgresql://${NITASI_DB_HOST:localhost}:5432/nitasi_shared_01
-    username: nitasi_core_shared_01
-    password: nitasi-local-only
+nitasi:
+  tenancy:
+    catalogue-url: jdbc:postgresql://${NITASI_DB_HOST:localhost}:5432/nitasi_catalogue
+    catalogue-username: nitasi_core_catalogue
+    catalogue-password: nitasi-local-only
+    database-ssl-mode: disable
+
+# The core's own logins to the two local databases, under the names that
+# `registerDevelopmentDatabases` gives them in the catalogue (local/core/<database>).
+NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER: nitasi_core_shared_01
+NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_PASSWORD: nitasi-local-only
+NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER: nitasi_core_dedicated_01
+NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD: nitasi-local-only

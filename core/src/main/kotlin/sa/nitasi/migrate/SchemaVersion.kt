@@ -9,7 +9,7 @@ import org.springframework.jdbc.core.JdbcOperations
  * code must not be served: new code on an old structure shows wrong screens or saves wrong data.
  *
  * The migration step uses it to confirm that each database reached the version of this build.
- * The core uses it when it first connects to a database (step 5 of P1-01), and refuses only that
+ * The core uses it when it first connects to a database (the routing), and refuses only that
  * tenant; the others are unaffected.
  *
  * A database that is ahead is fine: each migration must work with the previous version of the

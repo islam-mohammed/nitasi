@@ -43,15 +43,18 @@ jobs:
     # The roles and databases come from database/dev-setup.sql, run below. All passwords belong
     # to a throwaway database that exists only for this job. Not secrets.
     env:
-      # The core, as its own login role for the shared database.
-      NITASI_DB_URL: jdbc:postgresql://localhost:5432/nitasi_shared_01
-      NITASI_DB_USER: nitasi_core_shared_01
-      NITASI_DB_PASSWORD: ci-only-not-a-secret
-      # The core's login to the catalogue. The tests use it; the core reads the catalogue from
-      # step 5 of P1-01.
+      # The core's login to the catalogue, which lists the tenant databases.
       NITASI_CATALOGUE_DB_URL: jdbc:postgresql://localhost:5432/nitasi_catalogue
       NITASI_CATALOGUE_DB_USER: nitasi_core_catalogue
       NITASI_CATALOGUE_DB_PASSWORD: ci-only-not-a-secret
+      # The core's own login to each tenant database, under the name that the catalogue gives it
+      # (local/core/<database>).
+      NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER: nitasi_core_shared_01
+      NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_PASSWORD: ci-only-not-a-secret
+      NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER: nitasi_core_dedicated_01
+      NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD: ci-only-not-a-secret
+      # The throwaway database of this job has no certificate.
+      NITASI_DB_SSL_MODE: disable
       # The migration step. It logs in to the catalogue as its owner role, then reads the
       # databases to migrate from the catalogue, each with the name of its owner credential
       # (local/owner here).

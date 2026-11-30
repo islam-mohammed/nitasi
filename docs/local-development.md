@@ -72,7 +72,7 @@ The core no longer changes the database when it starts. Migrate first, then star
 ```sh
 cd core
 ./gradlew migrate -Plocal                       # as nitasi_owner: the catalogue, then every database it lists
-SPRING_PROFILES_ACTIVE=local ./gradlew bootRun  # as nitasi_core_shared_01
+SPRING_PROFILES_ACTIVE=local ./gradlew bootRun  # reads the catalogue, then each database as the core's own login there
 ./gradlew integrationTest -Plocal               # migrates first, then runs the tests
 ```
 
@@ -95,10 +95,30 @@ The settings the step reads, all set by `-Plocal`:
 | `NITASI_REGISTER_DATABASES`, `NITASI_REGISTER_DB_HOST` | Only for `registerDevelopmentDatabases`: which databases to add, and where they are |
 | `NITASI_MIGRATE_ALLOW_NO_DATABASES` | `true` lets a catalogue that lists no database pass. For a new cell; not set here |
 
-If the core refuses to start with "breaks the rules in docs/tenancy.md", its login could get
-round the protection between customers. Either it was given the wrong login, such as the
-superuser: use the core's own login above. Or the local database is older than the setup script:
-bring it up to date as described next.
+### The core and its databases
+
+The core has no database of its own in its settings. It reads the catalogue, and connects to each
+database that the catalogue lists as the core's own login there
+([tenancy.md](tenancy.md#the-routing-as-built-step-5)). Module code gets a connection only with a
+tenant bound and only inside a transaction. The local catalogue lists no tenant until step 8 of
+P1-01 adds synthetic ones, so a local core starts, reports ready and serves no tenant data yet.
+
+The settings the core reads. The `local` profile sets them for `bootRun`, and `-Plocal` for the
+tests:
+
+| Variable | What it is |
+| --- | --- |
+| `NITASI_CATALOGUE_DB_URL`, `_USER`, `_PASSWORD` | The catalogue and the core's login to it, which can only read. The address is plain: nothing may follow the database name |
+| `NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER`, `_PASSWORD`, and the same for `NITASI_DEDICATED_01` | The core's login to each tenant database. `local/core/nitasi_shared_01` is the credential name that the catalogue holds |
+| `NITASI_DB_SSL_MODE` | PostgreSQL's `sslmode` for every connection. `disable` here, because the local databases have no certificate. Without it the core demands `verify-full` |
+
+`/actuator/health/readiness` answers UP once the core has read the catalogue. Soon after it
+starts, the core checks each listed database and logs either "passed its check and is served" or
+"is not served" with the reason. If a database is not served because its login "breaks the rules
+in docs/tenancy.md", that login could get round the protection between customers. Either the
+core was given the wrong login, such as the superuser: use the core's own login above. Or the
+local database is older than the setup script: bring it up to date as described next. The core
+checks again once a minute, so no restart is needed.
 
 ### Bringing an older local database up to date
 
@@ -146,6 +166,7 @@ cost to replace.
 
 | Technology | Used for | How far it scales | Cost to replace |
 | --- | --- | --- | --- |
+| HikariCP 7 | The core's connection pools: one for each tenant database and one for the catalogue. It came with Spring Boot already; since step 5 of P1-01 the core names it | One pool, with one small housekeeping thread, for each database, and no connection while idle. Hundreds of databases for each core instance by estimate; to be measured (P1-28) | Low: it is named in one file (`TenantDatabases.kt`). Any JDBC connection pool can take its place |
 | Tailwind CSS 4 | Styling the web app | Works at build time only. The CSS sent to a browser grows with the number of different classes used, not with the number of screens, so it stays small | High, and growing: the classes are written throughout the components, so leaving it means restyling every screen. Weeks today, months once many screens exist |
 | eslint-plugin-better-tailwindcss | Refuses unknown classes and left or right classes | Runs in lint only | Low: remove it and replace its rules with a test that searches the source |
 | Kotlin by JetBrains for VS Code (alpha) | Completion, errors and navigation for Kotlin | One developer's machine; memory grows with the size of the code. Alpha software, partly closed source, free under a JetBrains licence | None for the product: it is an editor extension. IntelliJ IDEA is the alternative |

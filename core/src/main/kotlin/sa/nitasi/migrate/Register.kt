@@ -83,7 +83,13 @@ fun interface CredentialSource {
  */
 class EnvironmentCredentials(private val lookup: (String) -> String?) : CredentialSource {
 
-    override fun owner(name: String): Credential {
+    override fun owner(name: String): Credential = named(name)
+
+    /**
+     * The credential kept under [name], whoever it is for. The running core finds its own
+     * logins this way. It is never given an owner role's variables (rule R1).
+     */
+    fun named(name: String): Credential {
         val base = variableBase(name)
         fun required(suffix: String) = lookup(base + suffix)?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("The credential \"$name\" is not available: ${base + suffix} is not set")

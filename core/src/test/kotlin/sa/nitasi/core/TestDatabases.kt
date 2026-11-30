@@ -37,6 +37,18 @@ object TestDatabases {
     /** The owner role's login for a database that the real catalogue lists. */
     fun owner(database: RegisteredDatabase): Credential = ownerCredentials.owner(database.ownerCredentialName)
 
+    /**
+     * The core's own login for a database that the real catalogue lists, found as the routing
+     * finds it: by the credential name that the catalogue gives.
+     */
+    fun core(database: RegisteredDatabase): Credential {
+        val settings = migrationSettings()
+        val name = Register.withConnection(settings.catalogueUrl, settings.catalogueUser, settings.cataloguePassword) {
+            it.queryForObject("select credential_name from tenant_database where id = ?", String::class.java, database.id)!!
+        }
+        return EnvironmentCredentials { variable -> System.getenv(variable) }.named(name)
+    }
+
     /** The same server as [url], another database on it. */
     fun urlFor(url: String, database: String): String {
         val query = url.substringAfter('?', "")

@@ -10,9 +10,10 @@ On every pull request, on `main` and every Monday:
 1. Each image is built.
 2. Syft lists what it contains, in CycloneDX form. The web app's bundled libraries are listed
    from `package-lock.json`, because they cannot be recognised once bundled.
-3. The amd64 image is started, with a read-only file system. The core image first migrates a
-   database as the owner role (`migrate`), as a release does, then starts against it as the
-   core's own role and must report ready. The web app starts on its own.
+3. The amd64 image is started, with a read-only file system. The core image first migrates the
+   databases as the owner role (`migrate`), as a release does. Then it starts, reads the
+   catalogue and must report ready, and its check of each database, as the core's own role
+   there, must pass. The web app starts on its own.
 4. Grype scans it. A **high or critical** vulnerability **that has a fix** fails the check.
    Before that, Grype must catch two planted vulnerabilities.
 
