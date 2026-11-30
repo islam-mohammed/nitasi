@@ -1,6 +1,7 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Nothing in this document is built yet.** Task P1-01.
+**Status: design, 29 November 2026. Steps 1 and 2 of 9 are built; see [Build order](#build-order).**
+Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
 
@@ -190,22 +191,22 @@ grant select, insert, update on department to nitasi_core;
 | T2 | It refers to the database's own `tenant` table, which the core's role can only read. The key is enforced | A database refuses rows for a tenant it does not hold, so a routing mistake cannot write into the wrong database |
 | T3 | The primary key is `(tenant_id, id)`. IDs are version 7 UUIDs | Rows can move between databases without clashing. An ID reveals no count; it does contain its creation time |
 | T4 | Every unique constraint, unique index and exclusion constraint includes `tenant_id` | These are checked across all tenants. Without it, a "duplicate" or "conflict" error tells one tenant what another holds |
-| T5 | Every foreign key to a tenant table includes `tenant_id`, and is enforced and validated | Foreign keys are checked across all tenants. Without it, a row can point at another tenant's row |
+| T5 | Every foreign key to a tenant table includes `tenant_id`, and is enforced and validated. A foreign key only refuses: no cascade, set null or set default | Foreign keys are checked across all tenants. Without `tenant_id`, a row can point at another tenant's row. When a key deletes or changes rows by itself, PostgreSQL does it as the owner with the policy off, and a trigger on those rows sees every tenant |
 | T6 | Row-level security is enabled **and forced**. The one policy above applies to every role | Unforced, the table's owner sees every row |
 | T7 | Any other policy is an exception. It names one role and is listed in the structure test with its reason | Policies add up. One written for "everyone" opens the table to the core's role |
-| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only | A partition does not take over its parent's security. Read directly, it shows every tenant |
+| T8 | Each partition carries the whole pattern itself, and the core's role is granted the parent only. No table is partitioned by list or range on `tenant_id`, and no ID is written into a definition or a comment: a partition bound, check, default, index condition, view, trigger or function | A partition does not take over its parent's security. Read directly, it shows every tenant. Every role can read these definitions, and a tenant's ID in one would tell which tenants the database holds |
 | T9 | The `tenant` table is the one exception to T1 and T3: its policy compares its own `id` | It is what the other tables refer to |
-| T10 | A table that is the same for every tenant, such as a code set or the migration history, is on a short allow-list with a reason. The core's role can at most read it | Everything else must follow the pattern |
+| T10 | A table that is the same for every tenant, such as a code set or the migration history, is on a short allow-list with a reason. The core's role can at most read it. Its partitions are listed with it, and no table inherits from another | Everything else must follow the pattern. A table read through its parent is guarded by the parent's policy alone, and a shared table has none |
 
 ### Roles
 
 | # | Rule | Why |
 | --- | --- | --- |
-| R1 | The owner role owns the tables and runs migrations. It is not a superuser and cannot bypass row-level security. The running core never holds its credential | Forced security then binds the owner too |
-| R2 | The core's role is not a superuser, cannot bypass row-level security, owns nothing, is not a member of the owner role, and cannot create, alter or truncate anything, temporary tables included | Each of these is a way round the policy |
-| R3 | Rights are granted table by table to one group role, `nitasi_core`, which cannot log in. Never "all tables", never by default | A blanket grant reaches partitions and anything added later |
-| R4 | Each database has its own login role, a member of `nitasi_core`. Only that database's own roles may connect to it | By default every role may connect to every database on a server |
-| R5 | No tenant is preset on a role, a database or a connection | A preset tenant makes every statement succeed with no transaction and no binding |
+| R1 | The owner role owns the tables and runs migrations. It is not a superuser, cannot bypass row-level security or read the replication stream, and is a member of no other role. The running core never holds its credential | Forced security then binds the owner too |
+| R2 | The core's role is not a superuser, cannot bypass row-level security or read the replication stream, and owns nothing. It is a member of `nitasi_core` and of no other role; `nitasi_core` cannot log in and has no powers of its own. The role holds no right on the server's own tables, functions or schemas, or on an extension's functions, beyond what a new installation gives, whether the right was given to it, to its group or to everyone; and no server setting kept from ordinary roles. It cannot create, alter or truncate anything: not a temporary table, and not a large object, the right to which is withdrawn from every role in each tenant database | Each of these is a way round the policy. Membership lends whatever the other role holds, such as the right to read files on the server. A large object is not a table, so no policy guards it |
+| R3 | Rights are granted table by table to one group role, `nitasi_core`, which cannot log in. Never "all tables", never by default, never with the right to pass them on | A blanket grant reaches partitions and anything added later |
+| R4 | Each database has its own login role, a member of `nitasi_core`. Only that database's own roles may connect to it, and the right to connect is given to a login, never to a group | By default every role may connect to every database on a server. Given to the group, the right would reach the login of every other database |
+| R5 | Nothing is preset on a role, a database or a connection that changes what a statement means or who runs it: no tenant or other `nitasi` setting, no search path, no replica mode, no role to act as, no libraries to load. Settings that tune or log, such as time limits and memory, may be preset | A preset acts on every statement with no code asking for it. A preset tenant makes every statement succeed with no transaction and no binding. Preset replica mode switches foreign keys off. Refusing every preset would turn an operator's tuning into an outage |
 | R6 | When the core first connects to a database it checks R2, R4 and R5 for its own role there. If the check fails it does not serve that database | These are settings, and a setting can be wrong |
 | R7 | The tenant is set for one transaction only (`set_config(..., true)`), as the transaction's first statement | The setting is gone when the transaction ends, and it stays correct behind a connection pooler |
 | R8 | Tenant data is read and written only inside a transaction | Outside one, the setting does not last from one statement to the next |
@@ -214,13 +215,24 @@ grant select, insert, update on department to nitasi_core;
 
 The structure test fails the build on any of these in a tenant database:
 
-- A view without `security_invoker`, or a `security definer` function. Either runs as its owner.
-- A materialized view. PostgreSQL cannot put row-level security on one.
-- A sequence or identity column that the core's role can use. It counts across tenants. Numbers
-  that people see, such as a file number, come from a counter row that belongs to the tenant.
+- A view without `security_invoker`, a `security definer` function, or a rule on a table. Each
+  acts as its owner.
+- A materialized view or a foreign table. PostgreSQL cannot put row-level security on either.
+- A table that inherits from another, other than a partition. Read through its parent, it is
+  guarded by the parent's policy alone.
+- An extension that is not listed with a reason. An extension can bring functions that read what
+  the policy hides, such as the write-ahead log of the whole server.
+- A sequence that a role other than the owner can use, or an identity column on a tenant table.
+  Either counts across tenants. Numbers that people see, such as a file number, come from a
+  counter row that belongs to the tenant.
 - Large objects.
-- Anything that outlives a transaction on a connection: a temporary table, a cursor held open
-  after commit, or a setting made for the session.
+
+One more thing is not allowed, and the structure test cannot see it, because it happens while the
+core runs: anything that outlives a transaction on a connection. A temporary table is refused by
+the database (R2). A cursor held open after commit and a setting made for the session are not
+refused: the next tenant on that connection would find them. Tried on PostgreSQL 18.7: a cursor
+held open by B gave B's rows to A. The routing (step 5) therefore clears each connection before
+another tenant uses it, and the isolation tests (step 9) prove it.
 
 ### What module code has to live with
 
@@ -232,6 +244,20 @@ The structure test fails the build on any of these in a tenant database:
 - **Bulk loads** use `insert`. PostgreSQL refuses `COPY` into a table with a policy.
 - **Migrations that change rows** run once for each tenant in the database, with that tenant set.
   A helper does the loop. Nothing switches the force off.
+- **A foreign key is made together with its table,** or with a new column. Added later, once
+  row-level security is forced, PostgreSQL checks the existing rows through the policy. With no
+  tenant set the migration fails, even on an empty table. With a tenant set it checks that
+  tenant's rows only, and still records the key as validated for all of them. Check constraints,
+  not-null and unique indexes are not affected: they read every row. Tried on PostgreSQL 18.7 on
+  30 November 2026. How a migration may add a foreign key to an existing table is an open point
+  for the owner; until it is settled, no migration does.
+- **A foreign key only refuses** (T5). To remove a record together with its lines, the code
+  deletes the lines first, in the same transaction.
+- **Counts and sizes come from the tables,** never from PostgreSQL's statistics, which cover
+  every tenant (known limit 8).
+- **No tenant's ID is written into a definition or a comment:** not into a partition bound, a
+  check, a default, an index condition, a view, a trigger or a function. Every role can read
+  those.
 
 ### Tried on PostgreSQL 18.7
 
@@ -268,11 +294,17 @@ each line into a permanent test.
 | T8 | Core's role granted a partition, reads it directly | Sees every tenant, with no tenant set |
 | R2 | Core's role is only a member of the owner role | It switches the force off and reads every tenant |
 | R2 | Temporary table made as A, then read as B on the same connection | B reads A's rows |
+| R2 | Large object made as B, then read as A by the same login | A reads it |
+| T5 | Foreign key with `on delete cascade`, and a trigger on the deleted rows that leaves the tenant to the policy; A deletes a record | The trigger runs as the owner with the policy off, and changes B's rows |
+| T10 | Tenant table that inherits from a shared table which the core may read | The core reads B's rows through the shared table, with no tenant set |
 | R5 | A tenant preset on the role, or passed as a connection option | Reads succeed with no transaction and no binding |
 | R7 | Tenant set for the session | Still set after the transaction |
 | Not allowed | View or `security definer` function owned by a superuser | Shows every tenant |
 | Not allowed | Materialized view built as A | B reads A's rows |
 | Indexes | Full-text match and prefix match on 100,000 rows, with the policy | Whole-table scan. Without the policy both used an index |
+
+The large object, cascade and inheritance lines were found by the independent review of step 2 and
+tried on 30 November 2026.
 
 The core's role can set a different tenant by itself. That is how the design works, and it is the
 reason for [Known limits](#known-limits) 2 and 3.
@@ -386,6 +418,20 @@ P1-01.
    recorded by the infrastructure (P1-29, P1-30).
 7. **A fault in PostgreSQL's row-level security** would affect a shared database. Security updates
    are applied by the image and dependency pipelines.
+8. **What PostgreSQL's own statistics show.** In a shared database the core's login can read totals
+   that cover every tenant: row counts, table sizes and the planner's estimates. It cannot list
+   rows that way, but an estimate tells whether a value it names is common across the tenants:
+   asked about a diagnosis that only other tenants hold, the planner answered 500 rows. Module
+   code never takes a count, a size or an estimate from them, and never shows a query plan to a
+   user. The tenants' IDs stay out of everything that every role can read (T8).
+9. **The structure test runs when the code is built, not in production.** It proves that the
+   migrations produce a safe database. It does not see a change that a superuser makes by hand in
+   production, and the core's own check (R6) sees only what concerns its login. Whether the
+   migration step should run the same rules against each production database is an open point for
+   the owner.
+10. **A foreign key added to an existing table** is checked for one tenant only (see "What module
+    code has to live with"). The mark that the structure test reads does not prove that every
+    tenant's rows were checked.
 
 ## How far it scales and what it costs to replace
 
@@ -399,6 +445,7 @@ already in the build.
 | Shared database | Limited by its size and by PostgreSQL's single writer. Before that, a second shared database is added; the catalogue already allows many. The number of clinics in each is set by measurement | Low: moving a tenant is a copy of rows |
 | Catalogue | A few rows for each tenant, read into memory | Low: days |
 | Scoped value | No practical limit | Low: days to move to another way of carrying the tenant |
+| Rights withdrawn on the server itself (large objects, R2) | Done once for each PostgreSQL server, in `template1`, by a superuser. A managed PostgreSQL service that gives no superuser may not allow it; to be checked when the service is chosen (P1-29) | Low: the rule can be dropped knowingly, leaving large objects to code review |
 
 ## Alternatives considered
 
@@ -415,9 +462,13 @@ already in the build.
 
 **Structure test.** After the migrations run, it reads the database's own list of tables,
 partitions, keys, constraints, indexes, policies, views, functions, sequences and grants. It fails
-on anything that breaks rules T1 to T10, R1 to R5 or the "Not allowed" list. A new table cannot
-merge without isolation. Planted bad objects prove the test can fail, as the scanner checks
-already do.
+on what those lists show to break rules T1 to T10, R1 to R5 or the "Not allowed" list, triggers
+and role settings included. A new table cannot merge without isolation. It cannot see what happens
+while the core runs (see [Not allowed](#not-allowed)), nor a change made by hand in production
+(known limits 9 and 10). Planted bad objects prove the test can fail, as the scanner checks
+already do. It is `TenantDatabaseStructureIT`; its rules are in `TenantDatabaseStructure`, and the
+exceptions it accepts, each with a reason, in `TenantDatabaseExceptions`. `TablePatternIT` shows
+the pattern at work on the real tables, with two synthetic clinics in one database.
 
 **Isolation tests**, against a shared database with two synthetic tenants and a dedicated database
 with a third, always as the core's own role:
@@ -437,7 +488,8 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 
 ## Build order
 
-Each step is one pull request with its own tests. P1-01 is done when step 9 has merged.
+Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
+and 2 are built.
 
 | Step | What it delivers |
 | --- | --- |
@@ -445,7 +497,7 @@ Each step is one pull request with its own tests. P1-01 is done when step 9 has 
 | 2 | The table pattern: the `tenant` table in tenant databases, `outbox_event` brought under the pattern, and the structure test with its planted bad objects. The rules for new tables go into `CLAUDE.md` |
 | 3 | The `tenancy` module: tenant ID, the binding and its refusal of a second one, the build rule on who may bind, and the catalogue with its own migrations |
 | 4 | The migration step takes its list of databases from the catalogue, and the version check |
-| 5 | Routing: a pool for each database, no tenant no connection, the tenant set at the start of each transaction, the check of each database (R6), and health from the catalogue |
+| 5 | Routing: a pool for each database, no tenant no connection, the tenant set at the start of each transaction, each connection cleared before another tenant uses it, the check of each database (R6), and health from the catalogue |
 | 6 | The facility and department tables, their lookup for other modules, and their change events |
 | 7 | Finding the tenant from the address, the refusals, and the place where sign-in plugs in |
 | 8 | The command that creates a tenant with its setup choices, and synthetic tenants for development: two clinics in a shared database and one hospital in a dedicated one |

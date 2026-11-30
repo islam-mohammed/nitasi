@@ -96,6 +96,57 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
 - Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
   never in a core module.
 
+## Tables
+
+One customer's rows must never reach another customer. The database enforces it, and every
+table is written the same way (`docs/tenancy.md`, "What the database enforces"). Copy this:
+
+```sql
+create table example (
+    tenant_id uuid not null references tenant (id),
+    id        uuid not null default uuidv7(),
+    code      text not null,
+    primary key (tenant_id, id),
+    unique (tenant_id, code)
+);
+alter table example enable row level security;
+alter table example force row level security;
+create policy tenant_isolation on example
+    using      (tenant_id = current_setting('nitasi.tenant_id')::uuid)
+    with check (tenant_id = current_setting('nitasi.tenant_id')::uuid);
+grant select, insert, update on example to nitasi_core;
+```
+
+- `tenant_id` is in every primary key, unique constraint, unique index and exclusion constraint,
+  and in every foreign key to another tenant table: `foreign key (tenant_id, patient_id)
+  references patient (tenant_id, id)`.
+- Make a foreign key together with its table. Added later, PostgreSQL refuses it unless a tenant
+  is set, and then checks that tenant's rows only.
+- A foreign key only refuses: no `on delete cascade`, `set null` or `set default`. Delete the
+  lines before the record, in the same transaction. A cascade runs triggers as the owner, with
+  the protection off.
+- Keep the policy's name and wording exactly as above. It is the only policy on the table. If
+  `id` has a default, it is `uuidv7()`.
+- Grant to `nitasi_core` only, and only what the code uses: `select`, `insert`, `update`,
+  `delete`. Never to a login, to everyone, by default, or `with grant option`.
+- A partition gets the whole pattern itself, and no grant: grant the parent only. Do not
+  partition by list or range on `tenant_id`.
+- Not allowed: a materialized view, a foreign table, a table that inherits from another, a view
+  without `security_invoker = true`, a `security definer` function, a rule on a table, a sequence
+  or identity column that the core uses, a large object, an extension that is not listed. A
+  number that people see, such as a file number, comes from a counter row that belongs to the
+  tenant.
+- Never write a tenant's ID into a definition or a comment: a partition bound, a check, a
+  default, an index condition, a view, a trigger or a function. Every role can read those.
+- Read and write tenant data only inside a transaction. Narrow a query by equality or range
+  first; pattern, full-text, JSON and range-overlap matches cannot use an index under the policy.
+  Load rows with `insert`, not `COPY`. Take counts from the tables, never from PostgreSQL's
+  statistics, which cover every customer.
+- `TenantDatabaseStructureIT` fails the build on a table that breaks these rules. Never change
+  that test or its rules to make a table pass. A table that is the same for every customer, a
+  second policy, a login for another job or an extension goes into `TenantDatabaseExceptions`
+  with a reason, and only with the owner's agreement.
+
 ## Web conventions
 
 - Arabic is the default language and reads right to left. English reads left to right.

@@ -52,14 +52,16 @@ SPRING_PROFILES_ACTIVE=local ./gradlew bootRun  # as nitasi_core_shared_01
 `-Plocal` fills in the local addresses and logins. Without it, every setting comes from the
 `NITASI_*` environment variables, as in the pipeline.
 
-If the core refuses to start with "breaks the rules in docs/tenancy.md", it was given a login
-that can get round the protection between customers, such as the superuser. Use the core's own
-login above.
+If the core refuses to start with "breaks the rules in docs/tenancy.md", its login could get
+round the protection between customers. Either it was given the wrong login, such as the
+superuser: use the core's own login above. Or the local database is older than the setup script:
+bring it up to date as described next.
 
-### A database made before these roles existed
+### Bringing an older local database up to date
 
-`compose.yaml` runs the setup script only when the database is first created. To bring an older
-local database up to date, run the script once by hand; it is safe to run again:
+`compose.yaml` runs the setup script only when the database is first created. After a change to
+`database/dev-setup.sql`, or on a database made before these roles existed, run the script once
+by hand; it is safe to run again:
 
 ```sh
 docker compose up -d --wait

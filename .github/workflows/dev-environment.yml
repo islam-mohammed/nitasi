@@ -3,18 +3,21 @@ name: Dev environment
 # Proves that a new developer can start working: every local service image exists and becomes
 # healthy, and the dev container builds with the right tools and can build the core.
 # Runs only when the development environment changes, so it does not slow other pull requests.
+# The database setup script is part of it: a new machine runs it when PostgreSQL first starts.
 
 on:
   pull_request:
     paths:
       - ".devcontainer/**"
       - "compose.yaml"
+      - "database/**"
       - ".github/workflows/dev-environment.yml"
   push:
     branches: [main]
     paths:
       - ".devcontainer/**"
       - "compose.yaml"
+      - "database/**"
       - ".github/workflows/dev-environment.yml"
   workflow_dispatch:
 
