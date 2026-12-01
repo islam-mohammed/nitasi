@@ -183,6 +183,34 @@ that a session ended, is not built: it would need a store of ended sessions, and
 re-check covers it. Two requests of one session that both find a re-check due must not sign the
 person out; step 5 decides how, and shows it with a test.
 
+## Sign-in addresses, as built (step 2)
+
+The catalogue's `tenant_address` table keeps, beside each web address, the sign-in address that
+belongs to it (`sign_in_host`, migration `V3__sign_in_address.sql`). `create-tenant` derives it;
+nobody types it:
+
+| Web address | Its sign-in address |
+| --- | --- |
+| The Nitasi address, `demo-clinic.nitasi.sa` | `demo-clinic.login.nitasi.sa` |
+| A customer's own domain, `his-hospital.example` | `login.his-hospital.example` |
+
+Each pair is in the same site, as [decision 2](#decisions) needs. `login.nitasi.sa` itself is
+kept for Nitasi's own staff, so the command refuses the short name `login`, and refuses an own
+domain that is `login.nitasi.sa` or ends in it. It also refuses a name that is taken either way
+round: an address that is another address's sign-in address, or a sign-in address that is an
+address already, in this tenant or another. Otherwise one customer's sign-in address could lead to
+another customer's pages. The table holds what it can by itself: the same address rule as `host`,
+a sign-in address is never its own row's address, and each sign-in address belongs to one address.
+
+The core reads the sign-in addresses with the rest of the catalogue, about once a minute, and finds
+the one for a request's address with `CatalogueSnapshot.signInAddressOf`. An address with none,
+such as one made before this step, cannot be signed in to. `create-development-tenants` gives the
+synthetic tenants of an older developer machine theirs when it next runs.
+
+The core's application ID in each instance was planned for this step. It is kept in step 3
+instead, which makes the application and so has the ID to keep; a column with nothing to fill it
+would prove nothing.
+
 ## Setting up a tenant
 
 `create-tenant` ([tenancy.md, "Creating a tenant"](tenancy.md#creating-a-tenant-step-8)) gains the
@@ -190,8 +218,8 @@ tenant's instance. It talks to Zitadel's System API with a key that only the com
 running core never holds it.
 
 1. Before writing anything: the checks it already makes, and that the sign-in address is free.
-2. In the catalogue, as today: the tenant as `setting_up`, its addresses, and now the sign-in address
-   that belongs to each address.
+2. In the catalogue, as today: the tenant as `setting_up`, its addresses, and the sign-in address
+   that belongs to each address (built in step 2, [above](#sign-in-addresses-as-built-step-2)).
 3. **In Zitadel:** the instance, with its sign-in address as its domain; its settings
    ([below](#settings-of-every-instance)); the core's application in it; the tenant's first
    administrator, and the one-time invitation link that the command prints ([decision 5](#decisions)).
@@ -301,8 +329,8 @@ steps 5 and 6.
 | Step | What it delivers | Needs | Model, effort |
 | --- | --- | --- | --- |
 | 1 | Zitadel and its sign-in pages replace Keycloak on developer machines and in the pipeline, with Zitadel's own database and a local-only master key | | Opus 5.5, medium |
-| 2 | The catalogue keeps each address's sign-in address and the core's application ID there; the core reads them with the catalogue | 1 | Opus 5.5, high |
-| 3 | `create-tenant` creates the tenant's instance, its settings, the core's application and the first administrator's invitation; synthetic tenants get instances and made-up users | 2 | Opus 5.5, high |
+| 2 | The catalogue keeps each address's sign-in address; the core reads them with the catalogue. (The core's application ID, first planned here, moved to step 3) | 1 | Opus 5.5, high |
+| 3 | `create-tenant` creates the tenant's instance, its settings, the core's application and the first administrator's invitation, and keeps the application's ID in the catalogue; synthetic tenants get instances and made-up users | 2 | Opus 5.5, high |
 | 4 | The check of a sign-in and the sealed session, not yet in use. Reviewed by a fresh session | 2 | Fable 5.2, extra high |
 | 5 | Sign-in and sign-out at the core, the re-check, and the account's ID for modules. The real `SignInCheck` replaces `NoSignInYet`: from here the core serves tenant data. Reviewed by a fresh session | 3, 4 | Opus 5.5, high |
 | 6 | The pretend sign-in of the tests goes; every test signs in for real; new attempts across tenants with real sessions | 5 | Opus 5.5, high |

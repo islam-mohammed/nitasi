@@ -2,6 +2,7 @@ package sa.nitasi.migrate
 
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.assertj.core.api.Assertions.entry
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Tag
@@ -97,9 +98,20 @@ internal class CreateTenantIT {
         assertThat(row["display_name_en"]).isEqualTo("Synthetic new-clinic")
         assertThat(row["languages"].toString()).isEqualTo("{en,ar}")
         assertThat(row["database_id"]).isEqualTo(cell.sharedId)
-        assertThat(catalogueRows("select host from tenant_address where tenant_id = ? order by host", created.id).map { it["host"] })
-            .containsExactly("new-clinic.$domain", "portal.new-clinic.example")
+        assertThat(catalogueRows("select host, sign_in_host from tenant_address where tenant_id = ? order by host", created.id).map { it["host"] to it["sign_in_host"] })
+            .containsExactly("new-clinic.$domain" to "new-clinic.login.$domain", "portal.new-clinic.example" to "login.portal.new-clinic.example")
         assertThat(created.addresses).containsExactly("new-clinic.$domain", "portal.new-clinic.example")
+        assertThat(created.signInAddresses).containsExactly(
+            entry("new-clinic.$domain", "new-clinic.login.$domain"), entry("portal.new-clinic.example", "login.portal.new-clinic.example"),
+        )
+
+        // The core reads them with the rest of the catalogue: each address its own, and nothing for an address it does not know.
+        assertThat(routing.refresh()).isTrue()
+        val snapshot = routing.catalogue.snapshot!!
+        assertThat(snapshot.signInAddressOf("new-clinic.$domain")).isEqualTo("new-clinic.login.$domain")
+        assertThat(snapshot.signInAddressOf("portal.new-clinic.example")).isEqualTo("login.portal.new-clinic.example")
+        assertThat(snapshot.signInAddressOf("new-clinic.login.$domain")).isNull()
+        assertThat(snapshot.signInAddressOf("nowhere.$domain")).isNull()
 
         // The same ID in the tenant's own database, with its first facility and the event for it.
         assertThat(inDatabase(cell.shared, created.id, "select id, legal_name_en from tenant").single()["legal_name_en"]).isEqualTo("Synthetic new-clinic")
@@ -178,9 +190,30 @@ internal class CreateTenantIT {
         creation.create(tenant("taken-name", domains = listOf("portal.taken.example")))
 
         assertNothingWritten({ creation.create(tenant("taken-name")) }, "short name taken-name exists already (active)")
-        assertNothingWritten({ creation.create(tenant("other-name", domains = listOf("portal.taken.example"))) }, "portal.taken.example leads to another tenant")
+        assertNothingWritten(
+            { creation.create(tenant("other-name", domains = listOf("portal.taken.example"))) },
+            "the address portal.taken.example is taken already, as an address of another tenant",
+        )
         // The Nitasi address of a tenant that exists is taken too, by whatever name it is asked for.
-        assertNothingWritten({ creation.create(tenant("x", domains = listOf("taken-name.$domain"))) }, "taken-name.$domain leads to another tenant")
+        assertNothingWritten({ creation.create(tenant("x", domains = listOf("taken-name.$domain"))) }, "taken-name.$domain is taken already, as an address")
+    }
+
+    @Test
+    fun `an address and a sign-in address never stand for each other, across tenants`() {
+        creation.create(tenant("sign-in-owner", domains = listOf("his.sign-in.example")))
+
+        // Another tenant's sign-in address may not become an address.
+        assertNothingWritten(
+            { creation.create(tenant("sign-in-a", domains = listOf("login.his.sign-in.example"))) },
+            "the address login.his.sign-in.example is taken already, as the sign-in address of his.sign-in.example",
+        )
+        // An address may not become another tenant's sign-in address: a tenant whose own domain is
+        // her.sign-in.example would sign in at login.her.sign-in.example, an address already.
+        creation.create(tenant("sign-in-b", domains = listOf("login.her.sign-in.example")))
+        assertNothingWritten(
+            { creation.create(tenant("sign-in-c", domains = listOf("her.sign-in.example"))) },
+            "the sign-in address login.her.sign-in.example of her.sign-in.example is taken already, as an address of another tenant",
+        )
     }
 
     @Test
@@ -278,11 +311,24 @@ internal class CreateTenantIT {
         assertThat(made.map { it["short_name"] }).containsExactly("demo-clinic-a", "demo-clinic-b", "demo-hospital-c")
         assertThat(made.map { it["status"] }).containsOnly("active")
         assertThat(made.map { it["database_kind"] }).containsExactly("shared", "shared", "dedicated")
-        assertThat(catalogueRows("select host from tenant_address where host like 'demo-%' order by host").map { it["host"] })
-            .containsExactly("demo-clinic-a.$domain", "demo-clinic-b.$domain", "demo-hospital-c.$domain")
+        val signIn = "select host, sign_in_host from tenant_address where host like 'demo-%' order by host"
+        assertThat(catalogueRows(signIn).map { it["host"] to it["sign_in_host"] }).containsExactly(
+            "demo-clinic-a.$domain" to "demo-clinic-a.login.$domain",
+            "demo-clinic-b.$domain" to "demo-clinic-b.login.$domain",
+            "demo-hospital-c.$domain" to "demo-hospital-c.login.$domain",
+        )
 
+        // A developer machine whose tenants were made before sign-in addresses were kept: the next
+        // run gives them theirs, and changes nothing else.
+        cell.catalogue.asOwner { it.update("update tenant_address set sign_in_host = null where host in (?, ?)", "demo-clinic-a.$domain", "demo-hospital-c.$domain") }
         DevelopmentTenants.create(creation, wanted)
         assertThat(tenantCount()).isEqualTo(before + 3)
+        assertThat(catalogueRows(signIn).map { it["host"] to it["sign_in_host"] }).containsExactly(
+            "demo-clinic-a.$domain" to "demo-clinic-a.login.$domain",
+            "demo-clinic-b.$domain" to "demo-clinic-b.login.$domain",
+            "demo-hospital-c.$domain" to "demo-hospital-c.login.$domain",
+        )
+        assertThat(creation.fillMissingSignInAddresses("demo-clinic-a")).isZero()
     }
 
     @Test

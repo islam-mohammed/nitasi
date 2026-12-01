@@ -128,7 +128,36 @@ class NewTenant(
 
 class FirstFacility(val code: String, val nameAr: String, val nameEn: String, val timeZone: String = "Asia/Riyadh")
 
-class CreatedTenant(val id: UUID, val addresses: List<String>, val database: String, val facilityId: UUID)
+class CreatedTenant(
+    val id: UUID,
+    val addresses: List<String>,
+    val database: String,
+    val facilityId: UUID,
+    /** Each of [addresses] and the address of the tenant's sign-in pages that belongs to it. */
+    val signInAddresses: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Where the staff of each web address sign in (docs/sign-in.md, "The sign-in address"). Each tenant
+ * has its own Zitadel instance, and each of its addresses its own sign-in address, in the same site:
+ *
+ * - the Nitasi address `demo-clinic.nitasi.sa` signs in at `demo-clinic.login.nitasi.sa`;
+ * - a customer's own domain `his-hospital.example` signs in at `login.his-hospital.example`.
+ *
+ * `login.nitasi.sa` itself is the instance of Nitasi's own staff, so no tenant may take `login` as
+ * its short name, and no own domain may be, or end in, `login.nitasi.sa`.
+ */
+internal object SignInAddresses {
+
+    const val RESERVED_SHORT_NAME = "login"
+
+    /** The sign-in address of [address], which is the Nitasi address [shortName].[baseDomain] or an own domain. */
+    fun of(address: String, shortName: String, baseDomain: String): String =
+        if (address == "$shortName.$baseDomain") "$shortName.login.$baseDomain" else "login.$address"
+
+    /** Nitasi's own sign-in address, and the domain under which every tenant's Nitasi sign-in address lives. */
+    fun nitasiOwn(baseDomain: String) = "login.$baseDomain"
+}
 
 /** The rules the tables hold, checked first so that a mistake is named before anything is written. */
 internal object TenantRules {
@@ -145,13 +174,26 @@ internal object TenantRules {
         if (!shortName.matches(request.shortName)) {
             add("--short-name \"${request.shortName}\" is not lower-case letters, digits and hyphens, starting and ending with a letter or digit")
         }
+        if (request.shortName == SignInAddresses.RESERVED_SHORT_NAME) {
+            add("--short-name \"${request.shortName}\" is kept for Nitasi's own sign-in address, ${SignInAddresses.nitasiOwn(baseDomain)}")
+        }
         val nitasiAddress = "${request.shortName}.$baseDomain"
         if (!isAddress(nitasiAddress)) add("\"$nitasiAddress\" is not a web address")
+        val nitasiSignIn = SignInAddresses.nitasiOwn(baseDomain)
         request.ownDomains.forEach { domain ->
             if (!isAddress(domain)) add("--domain \"$domain\" is not a web address in lower case, with no scheme, port or path")
             if (domain == nitasiAddress) add("--domain \"$domain\" is the Nitasi address, which every tenant has already")
+            if (domain == nitasiSignIn || domain.endsWith(".$nitasiSignIn")) {
+                add("--domain \"$domain\" is under $nitasiSignIn, where the sign-in addresses of Nitasi and its tenants are")
+            }
         }
         if (request.ownDomains.toSet().size != request.ownDomains.size) add("--domain names an address twice")
+        val addresses = listOf(nitasiAddress) + request.ownDomains
+        addresses.forEach { address ->
+            val signIn = SignInAddresses.of(address, request.shortName, baseDomain)
+            if (isAddress(address) && !isAddress(signIn)) add("\"$address\" has no room for its sign-in address \"$signIn\": it is too long")
+            if (signIn in addresses) add("\"$signIn\" is the sign-in address of \"$address\", so it cannot be one of the tenant's addresses as well")
+        }
         if (request.languages !in languageSets) add("--languages must be ar, en, ar,en or en,ar")
         listOf(
             "--name-ar" to request.nameAr, "--name-en" to request.nameEn,
@@ -176,7 +218,8 @@ internal object TenantRules {
 /**
  * Creates a tenant in the order that leaves nothing half-served at any point:
  *
- * 1. In the catalogue, in one transaction: the tenant as `setting_up`, and its addresses. A tenant
+ * 1. In the catalogue, in one transaction: the tenant as `setting_up`, and its addresses, each with
+ *    its sign-in address ([SignInAddresses]). A tenant
  *    that is being set up is served nowhere; its addresses answer 404.
  * 2. In the tenant's database, in one transaction as the owner role: its `tenant` row, its first
  *    facility, and the facility's event, with the tenant set for the transaction as forced
@@ -200,6 +243,7 @@ class TenantCreation(
         val problems = TenantRules.problems(request, baseDomain)
         require(problems.isEmpty()) { "Nothing was created:\n" + problems.joinToString("\n") { " - $it" } }
         val addresses = listOf("${request.shortName}.$baseDomain") + request.ownDomains
+        val signInAddresses = addresses.associateWith { SignInAddresses.of(it, request.shortName, baseDomain) }
 
         // Everything that can be known before anything is written.
         val database = findDatabase(request.database)
@@ -209,7 +253,7 @@ class TenantCreation(
         }
 
         val id = inCatalogue { jdbc ->
-            refuseIfTaken(jdbc, request, addresses, database)
+            refuseIfTaken(jdbc, request, signInAddresses, database)
             val id = jdbc.queryForObject(
                 """
                 insert into tenant (short_name, status, database_id, database_kind, display_name_ar, display_name_en, languages)
@@ -219,10 +263,12 @@ class TenantCreation(
                 request.shortName, database.id, database.kind, request.nameAr, request.nameEn,
                 request.languages.joinToString(",", "{", "}"),
             )!!
-            addresses.forEach { jdbc.update("insert into tenant_address (host, tenant_id) values (?, ?)", it, id) }
+            signInAddresses.forEach { (host, signIn) ->
+                jdbc.update("insert into tenant_address (host, tenant_id, sign_in_host) values (?, ?, ?)", host, id, signIn)
+            }
             id
         }
-        log.info("Tenant {} ({}): in the catalogue as setting_up, with {} address(es)", id, request.shortName, addresses.size)
+        log.info("Tenant {} ({}): in the catalogue as setting_up, with {} address(es) and their sign-in addresses", id, request.shortName, addresses.size)
 
         val facility = try {
             Register.inTransaction(database.url, owner.user, owner.password) { jdbc -> writeToDatabase(jdbc, id, request) }
@@ -249,8 +295,28 @@ class TenantCreation(
                 e,
             )
         }
-        log.info("Tenant {} ({}): active, at {}", id, request.shortName, addresses.joinToString(", "))
-        return CreatedTenant(id, addresses, request.database, facility)
+        log.info("Tenant {} ({}): active, at {}", id, request.shortName, signInAddresses.entries.joinToString(", ") { "${it.key} (sign-in at ${it.value})" })
+        return CreatedTenant(id, addresses, request.database, facility, signInAddresses)
+    }
+
+    /**
+     * Gives each address of the tenant [shortName] that has no sign-in address the one that belongs
+     * to it, and returns how many it gave. For tenants made before sign-in addresses were kept,
+     * which only developer machines have; an address that has one keeps it.
+     */
+    fun fillMissingSignInAddresses(shortName: String): Int = inCatalogue { jdbc ->
+        val missing = jdbc.query(
+            "select a.host from tenant_address a join tenant t on t.id = a.tenant_id where t.short_name = ? and a.sign_in_host is null order by a.host",
+            { row, _ -> row.getString(1)!! }, shortName,
+        )
+        missing.forEach { host ->
+            val signIn = SignInAddresses.of(host, shortName, baseDomain)
+            check(TenantRules.isAddress(signIn)) { "\"$host\" has no room for its sign-in address \"$signIn\": it is too long" }
+            jdbc.query("select host from tenant_address where host = ? or sign_in_host = ?", { row, _ -> row.getString(1) }, signIn, signIn)
+                .firstOrNull()?.let { throw IllegalStateException("The sign-in address $signIn of $host is taken already, by $it") }
+            jdbc.update("update tenant_address set sign_in_host = ? where host = ? and sign_in_host is null", signIn, host)
+        }
+        missing.size
     }
 
     /** The status of the tenant with this short name, or null if there is none. */
@@ -269,14 +335,25 @@ class TenantCreation(
         return named.single()
     }
 
-    private fun refuseIfTaken(jdbc: JdbcOperations, request: NewTenant, addresses: List<String>, database: RegisteredDatabase) {
+    /**
+     * [signInAddresses] maps each new address to its sign-in address. A name is taken if it is an
+     * address or a sign-in address already, either way round: a sign-in address that leads to a
+     * tenant, or an address where another tenant signs in, would let one customer's sign-in stand
+     * for another's.
+     */
+    private fun refuseIfTaken(jdbc: JdbcOperations, request: NewTenant, signInAddresses: Map<String, String>, database: RegisteredDatabase) {
         jdbc.query("select status from tenant where short_name = ?", { row, _ -> row.getString(1) }, request.shortName).firstOrNull()?.let {
             throw IllegalStateException("Nothing was created: a tenant with the short name ${request.shortName} exists already ($it)")
         }
-        addresses.forEach { host ->
-            jdbc.query("select 1 from tenant_address where host = ?", { _, _ -> 1 }, host).firstOrNull()?.let {
-                throw IllegalStateException("Nothing was created: the address $host leads to another tenant already")
-            }
+        /** How [name] is taken already, or null if it is free. */
+        fun takenAs(name: String): String? =
+            jdbc.query(
+                "select case when host = ? then 'an address of another tenant' else 'the sign-in address of ' || host end from tenant_address where host = ? or sign_in_host = ?",
+                { row, _ -> row.getString(1) }, name, name, name,
+            ).firstOrNull()
+        signInAddresses.forEach { (host, signIn) ->
+            takenAs(host)?.let { throw IllegalStateException("Nothing was created: the address $host is taken already, as $it") }
+            takenAs(signIn)?.let { throw IllegalStateException("Nothing was created: the sign-in address $signIn of $host is taken already, as $it") }
         }
         if (database.kind == "dedicated") {
             val held = jdbc.queryForObject("select count(*) from tenant where database_id = ?", Long::class.java, database.id)!!
@@ -321,7 +398,7 @@ class TenantCreation(
         try {
             Register.inTransaction(settings.catalogueUrl, settings.catalogueUser, settings.cataloguePassword, work)
         } catch (e: DuplicateKeyException) {
-            throw IllegalStateException("Nothing was created: another command took the same short name or address at the same moment", e)
+            throw IllegalStateException("Nothing was created: another command took the same short name, address or sign-in address at the same moment", e)
         }
 
     companion object {
@@ -362,7 +439,12 @@ object DevelopmentTenants {
                     ),
                 )
                 "setting_up" -> throw IllegalStateException("${spec.shortName} is still setting_up, which means an earlier run stopped part-way. Look at it by hand first.")
-                else -> log.info("{}: exists already ({})", spec.shortName, status)
+                else -> {
+                    log.info("{}: exists already ({})", spec.shortName, status)
+                    // Made before the catalogue kept sign-in addresses (P1-02 step 2).
+                    val filled = creation.fillMissingSignInAddresses(spec.shortName)
+                    if (filled > 0) log.info("{}: gave {} address(es) their sign-in address", spec.shortName, filled)
+                }
             }
         }
     }

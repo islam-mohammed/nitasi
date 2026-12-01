@@ -637,7 +637,7 @@ package, so that the core's start-up never finds it and no code in the core can 
 
 | Option | Meaning |
 | --- | --- |
-| `--short-name` | The part of the Nitasi address before the domain: `demo-clinic` gives `demo-clinic.<base domain>`. The base domain is the cell's setting `NITASI_TENANT_BASE_DOMAIN` |
+| `--short-name` | The part of the Nitasi address before the domain: `demo-clinic` gives `demo-clinic.<base domain>`. The base domain is the cell's setting `NITASI_TENANT_BASE_DOMAIN`. `login` is kept for Nitasi's own sign-in address |
 | `--name-ar`, `--name-en` | What the sign-in page shows. The legal names default to these (`--legal-name-ar`, `--legal-name-en`) |
 | `--database` | The name of a database that the catalogue already lists. Choosing a dedicated or a shared one, and a server of its own or a shared one, is choosing which one |
 | `--domain` | The customer's own domain, in addition to the Nitasi address. May be given more than once |
@@ -652,10 +652,11 @@ mistake is not found half-way.
 What it does, in this order, so that nothing is half-served at any point:
 
 1. **Before writing anything:** reads the register for the database, logs in to it as its owner
-   role and checks that it is at this build's version, and refuses a short name or an address
-   that is taken, and a second tenant in a dedicated database.
-2. **In the catalogue, in one transaction:** the tenant as `setting_up`, and its addresses. A
-   tenant that is being set up is served nowhere; its addresses answer 404.
+   role and checks that it is at this build's version, and refuses a short name, an address or a
+   sign-in address that is taken, and a second tenant in a dedicated database.
+2. **In the catalogue, in one transaction:** the tenant as `setting_up`, and its addresses, each
+   with the sign-in address that belongs to it ([sign-in.md](sign-in.md#sign-in-addresses-as-built-step-2)).
+   A tenant that is being set up is served nowhere; its addresses answer 404.
 3. **In the tenant's database, in one transaction as the owner role:** its `tenant` row with the
    catalogue's ID, its first facility, and the event `FacilityAdded` for it, the same event in
    the same shape that the organisation module writes. Forced row-level security binds the owner
