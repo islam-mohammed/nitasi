@@ -7,12 +7,6 @@ The owner settled the open points on 29 November 2026. They are recorded under
 Two points found while building were decided on 1 December 2026: how a migration adds a foreign
 key to an existing table ([below](#adding-a-foreign-key-to-an-existing-table)), and that the
 hosting must let large objects be withdrawn ([How far it scales](#how-far-it-scales-and-what-it-costs-to-replace)).
-A
-<<'A', <<'B',
-  A helper does the loop. Nothing switches the force off.
-A
-  A helper does the loop. Nothing switches the force off, except the one step below for a
-  foreign key.
 
 A mistake in this part shows one customer's patients to another. So the design puts several
 barriers between customers, refuses to work when it does not know the customer, and is proven by
@@ -339,7 +333,8 @@ connection that is not cleared, and that the routing stops it.
   reviewed search function that is a listed exception, or by a separate search engine.
 - **Bulk loads** use `insert`. PostgreSQL refuses `COPY` into a table with a policy.
 - **Migrations that change rows** run once for each tenant in the database, with that tenant set.
-  A helper does the loop. Nothing switches the force off.
+  A helper does the loop. Nothing switches the force off, except the one step below for a
+  foreign key.
 - **A foreign key is made together with its table,** or with a new column. Added later, once
   row-level security is forced, PostgreSQL checks the existing rows through the policy. With no
   tenant set the migration fails, even on an empty table. With a tenant set it checks that
