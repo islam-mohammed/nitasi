@@ -56,23 +56,119 @@ services:
       retries: 20
       start_period: 20s
 
-  # Sign-in. Admin console at http://localhost:8180 (port 8080 is the core service).
-  keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
-    command: ["start-dev"]
+  # Sign-in (docs/sign-in.md): Zitadel, its sign-in pages, a proxy in front of both, and Zitadel's
+  # own database. Open http://login.nitasi.localhost:8180 (a browser resolves *.localhost to this
+  # machine; port 8080 is the core service). That is Nitasi's own instance, where Nitasi's staff
+  # set Zitadel up: user admin, password Nitasi-local-only-1. Each tenant gets an instance of its
+  # own, at its own sign-in address under login.nitasi.localhost (P1-02 step 3).
+  # Zitadel and its sign-in pages always run at the same version.
+  zitadel-db:
+    image: postgres:18
     environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: nitasi-local-only
-      KC_HEALTH_ENABLED: "true"
-    ports:
-      - "127.0.0.1:8180:8080"
+      # The superuser of this container, for its setup script only. Zitadel never uses it.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: nitasi-local-only
+      NITASI_ZITADEL_DB_PASSWORD: nitasi-local-only
+    volumes:
+      - ./database/zitadel-dev-setup.sql:/docker-entrypoint-initdb.d/10-zitadel-dev-setup.sql:ro
+      - zitadel-db-data:/var/lib/postgresql
     healthcheck:
-      # The image has no curl, so ask the management port directly.
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
-      interval: 10s
+      # Over TCP, so that it reports healthy only once the setup script has finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d zitadel"]
+      interval: 5s
       timeout: 5s
-      retries: 30
-      start_period: 30s
+      retries: 20
+      # The first start runs the setup script and restarts PostgreSQL, which can take minutes on a
+      # busy machine.
+      start_period: 120s
+
+  zitadel:
+    image: ghcr.io/zitadel/zitadel:v4.21.0
+    # Writes the sign-in pages' token into the shared volume, which needs root in the container.
+    user: "0"
+    # Creates its tables on first start, then serves. It reads the master key from ZITADEL_MASTERKEY.
+    command: ["start-from-init", "--masterkeyFromEnv"]
+    environment:
+      # Exactly 32 characters. It encrypts what Zitadel keeps secret in its database and cannot be
+      # changed afterwards. Production takes its own from the secrets store (P1-30).
+      ZITADEL_MASTERKEY: nitasi-local-only-masterkey-0001
+      ZITADEL_PORT: 8080
+      ZITADEL_EXTERNALDOMAIN: login.nitasi.localhost
+      ZITADEL_EXTERNALPORT: 8180
+      ZITADEL_EXTERNALSECURE: "false"
+      ZITADEL_TLS_ENABLED: "false"
+      # Its own login, made by database/zitadel-dev-setup.sql. Never the superuser.
+      ZITADEL_DATABASE_POSTGRES_DSN: postgresql://zitadel:nitasi-local-only@zitadel-db:5432/zitadel?sslmode=disable
+      ZITADEL_FIRSTINSTANCE_INSTANCENAME: Nitasi
+      ZITADEL_FIRSTINSTANCE_ORG_NAME: Nitasi
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_USERNAME: admin
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: Nitasi-local-only-1
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
+      # A service account for the sign-in pages, whose token Zitadel writes to the shared volume.
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /zitadel/bootstrap/login-client.pat
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: Sign-in pages
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      # The sign-in pages in their own container (Login V2), behind the proxy.
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "true"
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI: http://login.nitasi.localhost:8180/ui/v2/login/
+      ZITADEL_OIDC_DEFAULTLOGINURLV2: http://login.nitasi.localhost:8180/ui/v2/login/login?authRequest=
+      ZITADEL_OIDC_DEFAULTLOGOUTURLV2: http://login.nitasi.localhost:8180/ui/v2/login/logout?post_logout_redirect=
+      ZITADEL_SAML_DEFAULTLOGINURLV2: http://login.nitasi.localhost:8180/ui/v2/login/login?samlRequest=
+    volumes:
+      - zitadel-bootstrap:/zitadel/bootstrap
+    depends_on:
+      zitadel-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 20s
+
+  zitadel-login:
+    image: ghcr.io/zitadel/zitadel-login:v4.21.0
+    user: "0"
+    environment:
+      ZITADEL_API_URL: http://zitadel:8080
+      NEXT_PUBLIC_BASE_PATH: /ui/v2/login
+      ZITADEL_SERVICE_USER_TOKEN_FILE: /zitadel/bootstrap/login-client.pat
+      # Signs the sign-in pages' own cookie. At least 32 characters.
+      ZITADEL_SESSION_COOKIE_SECRET: nitasi-local-only-login-cookie-secret
+      # No fixed host: the pages pass on the host the browser asked for, so that each instance is
+      # served at its own sign-in address.
+      CUSTOM_REQUEST_HEADERS: X-Forwarded-Proto:http
+    volumes:
+      - zitadel-bootstrap:/zitadel/bootstrap:ro
+    depends_on:
+      zitadel:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "/app/healthcheck.mjs", "http://localhost:3000/ui/v2/login/healthy"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 20s
+
+  zitadel-proxy:
+    image: caddy:2.11.9
+    volumes:
+      - ./local/sign-in-proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:8180:80"
+    depends_on:
+      zitadel:
+        condition: service_healthy
+      zitadel-login:
+        condition: service_healthy
+    healthcheck:
+      # Through the proxy to both: Zitadel's readiness, and the sign-in pages.
+      test: ["CMD-SHELL", "wget -q -O /dev/null --header 'Host: login.nitasi.localhost:8180' http://127.0.0.1/debug/ready && wget -q -O /dev/null --header 'Host: login.nitasi.localhost:8180' http://127.0.0.1/ui/v2/login/healthy"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 10s
 
   # Workflows. The development server keeps its state in memory; it is empty after a restart.
   # Web UI at http://localhost:8233.
@@ -106,3 +202,6 @@ services:
 
 volumes:
   s3-data:
+  zitadel-db-data:
+  # The sign-in pages' service token, written by Zitadel on its first start.
+  zitadel-bootstrap:

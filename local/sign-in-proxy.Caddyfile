@@ -1,0 +1,28 @@
+# The proxy in front of the local Zitadel (compose.yaml, docs/sign-in.md). It stands in for the
+# cell's gateway (P1-29) on a developer machine and in the pipeline: it sends Zitadel's sign-in
+# pages to their own container and everything else to Zitadel, keeping the host the browser asked
+# for, because Zitadel chooses the instance from it.
+
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	# A client may not choose the instance: only the host it asked for counts. Zitadel's sign-in
+	# pages would otherwise trust these headers before the host (docs/sign-in.md, "Zitadel itself").
+	request_header -Forwarded
+	request_header -X-Forwarded-Host
+	request_header -X-Zitadel-Instance-Host
+	request_header -X-Zitadel-Forward-Host
+	request_header -X-Zitadel-Public-Host
+
+	handle /ui/v2/login* {
+		reverse_proxy zitadel-login:3000
+	}
+
+	# Zitadel speaks HTTP/2 without TLS (h2c) to the proxy.
+	handle {
+		reverse_proxy h2c://zitadel:8080
+	}
+}
