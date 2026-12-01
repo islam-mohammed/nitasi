@@ -144,6 +144,10 @@ request to the core's public port, and it is the only place on the web side that
   has no body beyond a short code (`{"error":"sign_in_required"}`, `tenant_not_active`,
   `wrong_tenant`, `tenant_unavailable`) for the web app to choose its message, and never names a
   database. 401 carries `WWW-Authenticate: Bearer`.
+- **A suspended or closed tenant is answered 403 before sign-in too**, so that its sign-in page
+  can tell its staff why they cannot get in. This shows anyone that the address belongs to a
+  customer who is suspended or has left; the address itself is public. The owner chose this
+  over 404 before sign-in on 1 December 2026, after the review of step 7.
 - **Before sign-in** the only answer is `GET /api/sign-in-page`: the customer's names in Arabic
   and English and its languages, from the catalogue, with no tenant bound, so no tenant database
   can be read. Any other path or method, or the same path written differently, needs a sign-in.
