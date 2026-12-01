@@ -136,8 +136,10 @@ grant select, insert, update on example to nitasi_core;
 - `tenant_id` is in every primary key, unique constraint, unique index and exclusion constraint,
   and in every foreign key to another tenant table: `foreign key (tenant_id, patient_id)
   references patient (tenant_id, id)`.
-- Make a foreign key together with its table. Added later, PostgreSQL refuses it unless a tenant
-  is set, and then checks that tenant's rows only.
+- Make a foreign key together with its table. To add one to an existing table, lift the force on
+  both tables, add the key and force both again, in one migration (`docs/tenancy.md`, "Adding a
+  foreign key to an existing table"). Never add one with a tenant set: PostgreSQL then checks
+  that tenant's rows only.
 - A foreign key only refuses: no `on delete cascade`, `set null` or `set default`. Delete the
   lines before the record, in the same transaction. A cascade runs triggers as the owner, with
   the protection off.

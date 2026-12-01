@@ -4,6 +4,15 @@
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
+Two points found while building were decided on 1 December 2026: how a migration adds a foreign
+key to an existing table ([below](#adding-a-foreign-key-to-an-existing-table)), and that the
+hosting must let large objects be withdrawn ([How far it scales](#how-far-it-scales-and-what-it-costs-to-replace)).
+A
+<<'A', <<'B',
+  A helper does the loop. Nothing switches the force off.
+A
+  A helper does the loop. Nothing switches the force off, except the one step below for a
+  foreign key.
 
 A mistake in this part shows one customer's patients to another. So the design puts several
 barriers between customers, refuses to work when it does not know the customer, and is proven by
@@ -336,8 +345,9 @@ connection that is not cleared, and that the routing stops it.
   tenant set the migration fails, even on an empty table. With a tenant set it checks that
   tenant's rows only, and still records the key as validated for all of them. Check constraints,
   not-null and unique indexes are not affected: they read every row. Tried on PostgreSQL 18.7 on
-  30 November 2026. How a migration may add a foreign key to an existing table is an open point
-  for the owner; until it is settled, no migration does.
+  30 November 2026. A migration that has to add one to an existing table does it the way
+  decided on 1 December 2026 ([Adding a foreign key to an existing table](#adding-a-foreign-key-to-an-existing-table)),
+  never with a tenant set.
 - **A foreign key only refuses** (T5). To remove a record together with its lines, the code
   deletes the lines first, in the same transaction.
 - **Counts and sizes come from the tables,** never from PostgreSQL's statistics, which cover
@@ -509,6 +519,40 @@ against each production database, at migration time.
   puts the local databases in the catalogue. It refuses to run unless `NITASI_REGISTER_DATABASES`
   names them, which production never sets, and it only adds rows.
 
+### Adding a foreign key to an existing table
+
+Decided by the owner on 1 December 2026. In one migration, which Flyway runs as one transaction,
+as the owner role:
+
+```sql
+alter table parent no force row level security;
+alter table child  no force row level security;
+alter table child add constraint child_parent
+    foreign key (tenant_id, parent_id) references parent (tenant_id, id);
+alter table parent force row level security;
+alter table child  force row level security;
+```
+
+- **What it gains.** PostgreSQL checks the rows of every tenant, so the key's "validated" mark is
+  true. Added with a tenant set instead, it checks that tenant's rows only and still says
+  validated.
+- **Why it is safe.** The force binds only the table's owner: every other role, the core's
+  included, is held by the policy whether the table is forced or not. Lifting it frees the owner
+  alone, for this one transaction, and the transaction holds both tables locked, so no other
+  session sees them unforced. A migration that forgets to force them again is stopped by the
+  inspection after the migration (T6), and the release with it.
+- **What it costs.** Lifting the force locks each table completely until the transaction ends:
+  the core can neither read nor write those two tables while their rows are checked. On an empty
+  or small table that is milliseconds. On a large one it is a short stop for those two tables
+  only, so such a migration is timed first (P1-28) and run in a quiet hour. The running
+  application is otherwise unaffected.
+- **Tried on PostgreSQL 18.7, 1 December 2026,** with a child row of tenant B whose parent does not
+  exist. Added with tenant A set, the key was accepted and marked validated. Added this way, it was
+  refused. With that row removed it was accepted, and both tables were forced again.
+
+Nothing else lifts the force. A helper for migrations will take these steps when the first
+migration needs them, with a test of its own; until then a migration writes them out as above.
+
 ## Everything outside the database
 
 The same rule holds for every other store: **the tenant is part of every key, and it comes from the
@@ -578,9 +622,11 @@ P1-01.
    login. The core runs that check when it first connects to a database, and again only when it
    has to make that database's pool anew. A login that is changed while its pool is in use is
    found when the core next starts. A regular inspection between releases is not built.
-10. **A foreign key added to an existing table** is checked for one tenant only (see "What module
-    code has to live with"). The mark that the structure test reads does not prove that every
-    tenant's rows were checked.
+10. **A foreign key added to an existing table** is checked for one tenant only if it is added
+    with a tenant set. The decided way checks every tenant
+    ([Adding a foreign key to an existing table](#adding-a-foreign-key-to-an-existing-table)), but
+    the structure test reads only the "validated" mark and cannot tell which way was used. Review
+    of each migration that adds one is the defence.
 11. **What code takes from a connection by hand.** The routing refuses a connection that is used
     outside its own tenant's work, and does not hand out the driver's own. It cannot follow what
     code makes from a connection all the same:
@@ -616,7 +662,7 @@ already in the build.
 | Shared database | Limited by its size and by PostgreSQL's single writer. Before that, a second shared database is added; the catalogue already allows many. The number of clinics in each is set by measurement | Low: moving a tenant is a copy of rows |
 | Catalogue | A few rows for each tenant, read into memory | Low: days |
 | Scoped value | No practical limit | Low: days to move to another way of carrying the tenant |
-| Rights withdrawn on the server itself (large objects, R2) | Done once for each PostgreSQL server, in `template1`, by a superuser. A managed PostgreSQL service that gives no superuser may not allow it; to be checked when the service is chosen (P1-29) | Low: the rule can be dropped knowingly, leaving large objects to code review |
+| Rights withdrawn on the server itself (large objects, R2) | Done once for each PostgreSQL server, in `template1`, by a superuser. Decided by the owner on 1 December 2026: the rule stays, and the hosting chosen in P1-29 must allow this. A managed PostgreSQL service that cannot withdraw these rights is not used for tenant databases; PostgreSQL then runs on the cloud's own machines under our control. Until a server is set up this way, the core refuses to serve its databases (R6), so a wrong choice stops service instead of exposing data | Low: the rule can be dropped knowingly, leaving large objects to code review |
 
 ## Alternatives considered
 
