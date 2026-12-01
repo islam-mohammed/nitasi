@@ -1,33 +1,21 @@
 package sa.nitasi.core
 
-import org.springframework.beans.factory.InitializingBean
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.stereotype.Component
 
 /**
- * Before the core serves anything, it checks that its own database role keeps rules R2, R4 and
- * R5 of docs/tenancy.md. These are settings, and a setting can be wrong; a wrong one would open
- * a way round row-level security. If any rule is broken the core does not start.
+ * The rules that a database login of the core must keep: R2, R4 and R5 of docs/tenancy.md. These
+ * are settings, and a setting can be wrong; a wrong one would open a way round row-level
+ * security.
  *
- * The same rules can be asked about any other role, which is how the structure test checks
+ * The routing asks them about the core's own login when it first connects to a tenant database,
+ * and does not serve a database where one is broken (rule R6, `TenantDatabases`). The reader of
+ * the catalogue does the same for the core's login there. The structure rules ask them about
  * every login that may connect to a tenant database.
  *
- * Step 5 of P1-01 moves this check into the routing, where it runs once for each database and
- * stops only that database from being served (rule R6).
+ * It only holds the rules; nothing makes one of these.
  */
-@Component
-internal class DatabaseRoleCheck(private val jdbc: JdbcOperations) : InitializingBean {
-
-    override fun afterPropertiesSet() {
-        val problems = findProblems(jdbc)
-        check(problems.isEmpty()) {
-            val (role, database) = jdbc.queryForList("select current_user, current_database()")
-                .single().values.map { it.toString() }
-            "The core's database role $role in database $database breaks the rules in " +
-                "docs/tenancy.md:\n" + problems.joinToString("\n") { " - $it" }
-        }
-    }
+internal class DatabaseRoleCheck private constructor() {
 
     /** What a login is for, which decides how it relates to the core's group. */
     enum class Login {

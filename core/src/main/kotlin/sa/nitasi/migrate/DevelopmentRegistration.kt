@@ -20,7 +20,7 @@ fun runDevelopmentRegistration(args: Array<String>) {
         setBannerMode(Banner.Mode.OFF)
     }
     application.run(*args).use { context ->
-        val lookup = { name: String -> context.environment.getProperty(name) }
+        val lookup = RawSettings.of(context.environment)
         DevelopmentRegistration.register(MigrationSettings.from(lookup), DevelopmentDatabases.from(lookup))
     }
 }

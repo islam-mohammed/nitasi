@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 to 4 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. Steps 1 to 5 of 9 are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -170,6 +170,82 @@ to that customer's audit log.
 | Creating a tenant | The owner role | The `tenant` table, with the new tenant set |
 | Event relay | Decided in P1-07 | The outbox only |
 
+### The routing, as built (step 5)
+
+The core has one `DataSource`, and it is the routing. `JdbcTemplate`, `JdbcClient` and
+`@Transactional` all go through it, with Spring Boot's own transaction manager, so module code
+needs nothing special. The code is in `sa.nitasi.core.tenancy.routing`, which no other module can
+reach.
+
+- **No tenant, no connection.** The routing reads the bound tenant and nothing else. With none
+  bound it refuses before any database is touched.
+- **Only a tenant that the catalogue lists as active.** The core reads the catalogue when it
+  starts and again once a minute, as its own login there, which is held to R2, R4 and R5 before
+  anything is read. An unknown tenant, or one being set up, suspended or closed, gets no
+  connection. A change in the catalogue takes effect at the next reading. A reading that lists no
+  database at all, after one that listed some, is not used: it is far more likely the wrong
+  catalogue than a cell that lost every customer, as in the migration step.
+- **A pool for each database.** It opens no connection until one is needed and closes the ones
+  that are not used, so an idle database costs nothing. Each core instance opens at most ten to
+  one database unless set otherwise. When the catalogue lists a database under another address
+  or credential, its pool is closed at once and a new one is made and checked. Work that was in
+  flight on the old pool fails; such a change is made with a short stop.
+- **The check of each database (R6).** Before a database's first connection is handed out, the
+  core checks its own login there against R2, R4 and R5, and the database's version against this
+  build. If either fails, that database is not served and its pool is closed; the other databases
+  are unaffected. The core also runs this check in the background, soon after it starts and once
+  a minute for a database that is not served. So a fault is logged before a tenant's work meets
+  it, and a database that was put right is served again at the next round, with no restart. A
+  round takes the databases one after another, so one that meets several unreachable databases
+  takes longer than a minute. The check gives up on a server that stops answering.
+- **Cleared before use.** Every connection is cleared with `discard all` before it is handed out,
+  in a dedicated database as in a shared one: no cursor, session setting, prepared statement or
+  lock of earlier work is left in the database session. What the standard interface lets code set
+  in the driver itself is put back too. A connection that cannot be cleared is closed for good,
+  and the work is given one other; if that fails as well, the work is refused. The clearing
+  gives up on a server that stops answering. It costs one more exchange with the database for
+  each transaction; P1-28 measures it.
+- **The tenant is the first statement of each transaction (R7).** The connection itself sets it,
+  for that transaction only, before it makes the transaction's first statement, and again for
+  each later transaction.
+- **No statement outside a transaction (R8).** It is refused with a clear message, before
+  PostgreSQL would refuse it with an obscure one.
+- **A connection serves one tenant, and only while that tenant is bound.** Kept beyond its work,
+  used under another tenant's work or handed to another thread, it makes no statement.
+- **The driver's own connection is not handed out.** Asked for it (`unwrap`), the routed
+  connection refuses. The pool does not follow the driver's connection, so one that code kept
+  would go on working after the work ended, for whichever tenant uses the connection next.
+- **A build rule on how the core's code reaches a database** (`DatabaseAccessRuleTest`). The
+  routing can guard the connection it hands out, not what code takes from it by hand. So the
+  build fails on the calls that do so anywhere in the core outside the routing: `unwrap`, the
+  connection of a statement or of the metadata, a connection taken from a `DataSource` or the
+  driver by hand, and a `DataSource` or pool of the code's own. It cannot see reflection, or a
+  library that does one of these itself.
+- **What the routing does not follow.** It guards the connection, not what code makes from it:
+  a statement, an open result, or the driver's connection reached in two steps
+  ([known limit](#known-limits) 11).
+- **Where the logins come from.** The catalogue names the credential of the core's login to each
+  database. The secret is read from `NITASI_CREDENTIAL_<NAME>_USER` and `_PASSWORD` until the
+  secrets store exists (P1-30). Every secret is read as it is written: Spring's own lookup would
+  rewrite a password that held `${`, or quote it in an error. A pool keeps the login it was made
+  with; how a changed secret reaches a running core is for P1-30. An address carries no
+  settings: the catalogue keeps a database's address in parts, and the catalogue's own address
+  is refused if anything follows the database name. Encryption is one setting for every
+  connection, `NITASI_DB_SSL_MODE`. It defaults to `verify-full`, and the modes that fall back
+  to no encryption are refused.
+- **Health.** The core is ready once it has read the catalogue and one database has passed its
+  check. A core for which none ever does holds the wrong logins or is ahead of every database,
+  and must not take the place of cores that work; a cell whose catalogue lists no database yet
+  is not ready either. From then on it stays ready while the catalogue is down, serving the
+  tenants it knows, and while one database is not served. It never asks the platform to restart
+  it because of the catalogue. The health check reads only what the core holds in memory, so it
+  does not notice a served database that has since gone down: that database's tenants are
+  refused when its connections fail.
+
+A refusal is a `TenantNotServed` with its reason: catalogue not read, unknown tenant, tenant not
+active, database refused, database unreachable. Step 7 turns each into the answer in the table
+under [Finding the tenant](#finding-the-tenant).
+
 ## What the database enforces
 
 Every table that holds customer data follows one pattern:
@@ -241,8 +317,9 @@ One more thing is not allowed, and the structure test cannot see it, because it 
 core runs: anything that outlives a transaction on a connection. A temporary table is refused by
 the database (R2). A cursor held open after commit and a setting made for the session are not
 refused: the next tenant on that connection would find them. Tried on PostgreSQL 18.7: a cursor
-held open by B gave B's rows to A. The routing (step 5) therefore clears each connection before
-another tenant uses it, and the isolation tests (step 9) prove it.
+held open by B gave B's rows to A. The routing therefore clears each connection before it hands
+it out (see [The routing, as built](#the-routing-as-built-step-5)). `RoutingIT` shows the leak on a
+connection that is not cleared, and that the routing stops it.
 
 ### What module code has to live with
 
@@ -426,9 +503,8 @@ against each production database, at migration time.
   with the newest one that this build brings. A database that is behind, has a failed migration or
   has none is named. One that is ahead is fine, because each migration works with the previous
   version of the core. The core's role may read Flyway's record for this (tenant migration V4); the
-  record holds no customer data. The migration step uses the check now. The core uses it when it
-  first connects to a database, which arrives with the routing in step 5; until then no tenant is
-  refused by it.
+  record holds no customer data. The migration step uses the check, and so does the core when it
+  first connects to a database (step 5).
 - **Registering the databases.** Until step 8 creates tenants, `register-development-databases`
   puts the local databases in the catalogue. It refuses to run unless `NITASI_REGISTER_DATABASES`
   names them, which production never sets, and it only adds rows.
@@ -499,10 +575,34 @@ P1-01.
    step runs the same rules against each production database before and after it migrates it
    (decided on 30 November 2026). A change that a superuser makes by hand between two releases is
    found at the next one, not at once, and the core's own check (R6) sees only what concerns its
-   login. A regular inspection between releases is not built.
+   login. The core runs that check when it first connects to a database, and again only when it
+   has to make that database's pool anew. A login that is changed while its pool is in use is
+   found when the core next starts. A regular inspection between releases is not built.
 10. **A foreign key added to an existing table** is checked for one tenant only (see "What module
     code has to live with"). The mark that the structure test reads does not prove that every
     tenant's rows were checked.
+11. **What code takes from a connection by hand.** The routing refuses a connection that is used
+    outside its own tenant's work, and does not hand out the driver's own. It cannot follow what
+    code makes from a connection all the same:
+    - A statement or an open result that code keeps where another tenant's work can reach it,
+      such as a field shared by all requests. It works only while its transaction is still open,
+      and answers for the tenant that made it.
+    - The driver's own connection, reached in two steps through a statement or the metadata and
+      kept. The pool does not close it with the work. It then answers for whichever tenant's
+      transaction is on that connection. Tried on 30 November 2026: code that kept one read the
+      next clinic's rows. `RoutingUnderFaultsIT` keeps that as a record.
+    - A loaded record in a cache whose keys lack the tenant.
+
+    The first two need code that manages a connection by hand. `CLAUDE.md` forbids it and a build
+    rule refuses the calls in the core's own code (`DatabaseAccessRuleTest`); reflection and
+    libraries are left to review. Every cache key starts with the tenant. Closing every
+    connection when the work that took it ends would narrow the first further; that is not built.
+12. **A server that stops answering during a tenant's own statement.** The routing limits the
+    time of its own statements: the check and the clearing. It sets no limit on a module's
+    statement, and none exists on the server yet, so work whose database stops answering without
+    closing the connection waits until the network gives up. Time limits on statements, which
+    the comparison of dedicated and shared databases counts on, are not built; they belong with
+    the speed check (P1-28) and the hosting (P1-29).
 
 ## How far it scales and what it costs to replace
 
@@ -512,7 +612,7 @@ already in the build.
 | Part | How far it scales | Cost to replace |
 | --- | --- | --- |
 | Row-level security | Lookups by equality or range cost one more indexed comparison. Pattern, full-text, JSON and overlap matches cannot use an index under it (see "Indexes"), which limits search inside PostgreSQL | Medium: weeks. All tables follow one pattern that one test checks, so the pattern can be changed mechanically |
-| A database for each hospital, routed by the core | Each core instance keeps one connection pool for each database, set so that an idle pool shrinks to nothing. Estimate: hundreds of databases in a cell before a connection pooler in front of PostgreSQL, or a split of the core, is needed. To be measured (P1-28) | Low to medium: about a week. Routing is one component |
+| A database for each hospital, routed by the core | Each core instance keeps one connection pool for each database, set so that an idle pool shrinks to nothing. As built: at most ten connections to one database from one core instance, and one more exchange with the database in each transaction, for the clearing. Estimate: hundreds of databases in a cell before a connection pooler in front of PostgreSQL, or a split of the core, is needed. To be measured (P1-28) | Low to medium: about a week. Routing is one component, and the pool library (HikariCP) is named only in the routing package |
 | Shared database | Limited by its size and by PostgreSQL's single writer. Before that, a second shared database is added; the catalogue already allows many. The number of clinics in each is set by measurement | Low: moving a tenant is a copy of rows |
 | Catalogue | A few rows for each tenant, read into memory | Low: days |
 | Scoped value | No practical limit | Low: days to move to another way of carrying the tenant |
@@ -556,12 +656,19 @@ with a third, always as the core's own role:
 - Unknown address, token for another tenant, suspended tenant: refused as in the table above.
 - A role that breaks R2, R4 or R5: the core refuses the database.
 
+Step 5 already proves the lines about connections, in `RoutingIT` and `RoutingUnderFaultsIT`:
+against a scratch catalogue, a shared database with two synthetic clinics and a dedicated one with
+a synthetic hospital, through the same `DataSource` and transaction manager that module code
+uses. The second adds what goes wrong around the routing, with a proxy that makes a database
+stop answering. Each guard that the pull request lists was also broken on purpose in the code,
+to see a test fail. Step 9 runs the whole list from the web address inwards.
+
 Other modules reuse the same two-tenant setup, so each module's own tests run under two tenants.
 
 ## Build order
 
 Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-to 4 are built.
+to 5 are built.
 
 | Step | What it delivers |
 | --- | --- |

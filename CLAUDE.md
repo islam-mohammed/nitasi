@@ -90,14 +90,23 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
 - Read the current tenant with `CurrentTenant`. Bind one with `TenantBinder` only in a place
   listed in `TenantBindingPlaces`; adding a place needs the owner's agreement. Work handed to
   another thread has no tenant; let it fail rather than give it one.
+- Reach the database only through the core's `DataSource`: `JdbcTemplate`, `JdbcClient`,
+  `@Transactional`. It is the routing (`docs/tenancy.md`, "The routing, as built"): it gives a
+  connection only with a tenant bound, to that tenant's database, and a statement only inside a
+  transaction. Never open a connection, a pool or a `DataSource` of your own, never pass the
+  tenant to the database yourself, never keep a connection beyond its transaction, and never
+  reach for the driver's own connection (`unwrap`, or the connection of a statement or of the
+  metadata). `DatabaseAccessRuleTest` fails the build on these calls; never change that rule to
+  make code pass.
 - The migration step reads the databases to migrate from the catalogue, and inspects each one
   with the structure rules before and after it changes it. Register a database in the catalogue;
   never list one in a setting. The catalogue holds the name of each owner credential, never the
   secret.
-- Migrations run in a separate step as the owner role (`migrate`). The running core logs in as
-  its own role, cannot change tables, and refuses to start if that role could get round the
-  protection between customers (`docs/tenancy.md`, rules R1 to R5). Never give the core the
-  owner's or a superuser's login to make something work.
+- Migrations run in a separate step as the owner role (`migrate`). The running core logs in to
+  each database as its own role there and cannot change tables. It does not serve a database
+  where that role could get round the protection between customers, or one that is behind the
+  build (`docs/tenancy.md`, rules R1 to R6). Never give the core the owner's or a superuser's
+  login to make something work, and never weaken that check to get a database served.
 - Tests that need a database carry `@Tag("integration")`. Everything else must run with no
   database and no network.
 - Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
@@ -145,10 +154,11 @@ grant select, insert, update on example to nitasi_core;
   tenant.
 - Never write a tenant's ID into a definition or a comment: a partition bound, a check, a
   default, an index condition, a view, a trigger or a function. Every role can read those.
-- Read and write tenant data only inside a transaction. Narrow a query by equality or range
-  first; pattern, full-text, JSON and range-overlap matches cannot use an index under the policy.
-  Load rows with `insert`, not `COPY`. Take counts from the tables, never from PostgreSQL's
-  statistics, which cover every customer.
+- Read and write tenant data only inside a transaction, and leave nothing on the connection
+  after it: no cursor held open, no setting or lock for the session. Narrow a query by equality
+  or range first; pattern, full-text, JSON and range-overlap matches cannot use an index under
+  the policy. Load rows with `insert`, not `COPY`. Take counts from the tables, never from
+  PostgreSQL's statistics, which cover every customer.
 - `TenantDatabaseStructureIT` fails the build on a table that breaks these rules. Never change
   that test or its rules to make a table pass. A table that is the same for every customer, a
   second policy, a login for another job or an extension goes into `TenantDatabaseExceptions`

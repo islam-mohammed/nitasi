@@ -33,6 +33,9 @@ class ScratchTenantDatabase(
     /** The owner role's login, which the migration step uses. */
     val ownerCredential get() = sa.nitasi.migrate.Credential(owner, password)
 
+    /** The core's own login, which the routing uses. */
+    val coreCredential get() = sa.nitasi.migrate.Credential(login, password)
+
     fun create() {
         remove()
         TestDatabases.admin().use { admin ->
@@ -65,7 +68,8 @@ class ScratchTenantDatabase(
 
 /**
  * Runs [work] in one transaction with the tenant set for that transaction only, as its first
- * statement (docs/tenancy.md, rule R7). The routing does this for the core from step 5 on.
+ * statement (docs/tenancy.md, rule R7). The routing does the same for the core; tests that go
+ * past the routing, straight to a database, use this.
  */
 fun <T : Any> JdbcTemplate.asTenant(tenant: UUID, work: (JdbcTemplate) -> T): T =
     TransactionTemplate(DataSourceTransactionManager(dataSource!!)).execute {

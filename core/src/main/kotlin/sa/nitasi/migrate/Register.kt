@@ -1,5 +1,6 @@
 package sa.nitasi.migrate
 
+import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.SingleConnectionDataSource
@@ -65,6 +66,19 @@ object Register {
     }
 }
 
+/**
+ * Settings read as they are written. Spring's own lookup works out `${...}` inside a value, so a
+ * password that happened to hold one would be changed without a word, or quoted in full in the
+ * error that says it cannot be worked out. Every secret is read through here.
+ */
+object RawSettings {
+
+    /** The value of [name] from the first place that holds it, in Spring's own order, untouched. */
+    fun of(environment: ConfigurableEnvironment): (String) -> String? = { name ->
+        environment.propertySources.firstNotNullOfOrNull { source -> source.getProperty(name)?.toString() }
+    }
+}
+
 /** A login for a database. The password never appears in a message or a log. */
 class Credential(val user: String, val password: String) {
     override fun toString() = "Credential(user=$user)"
@@ -83,7 +97,13 @@ fun interface CredentialSource {
  */
 class EnvironmentCredentials(private val lookup: (String) -> String?) : CredentialSource {
 
-    override fun owner(name: String): Credential {
+    override fun owner(name: String): Credential = named(name)
+
+    /**
+     * The credential kept under [name], whoever it is for. The running core finds its own
+     * logins this way. It is never given an owner role's variables (rule R1).
+     */
+    fun named(name: String): Credential {
         val base = variableBase(name)
         fun required(suffix: String) = lookup(base + suffix)?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("The credential \"$name\" is not available: ${base + suffix} is not set")

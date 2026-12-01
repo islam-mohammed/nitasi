@@ -1,18 +1,27 @@
 spring:
   application:
     name: nitasi-core
-  # The database connection always comes from the environment. There are no defaults,
-  # so a deployment with a missing setting fails at start instead of connecting somewhere wrong.
-  # The user is the core's own login role for that database (docs/tenancy.md, rules R2 to R5),
-  # never the owner role: the core cannot change tables, and checks its role when it starts.
-  # Migrations run in a separate step (`migrate`), with their own settings.
-  datasource:
-    url: ${NITASI_DB_URL}
-    username: ${NITASI_DB_USER}
-    password: ${NITASI_DB_PASSWORD}
   threads:
     virtual:
       enabled: true
+
+nitasi:
+  tenancy:
+    # The catalogue lists the tenants and the database that holds each one's data
+    # (docs/tenancy.md). The core logs in to it as its own login there, which can only read it.
+    # These always come from the environment. There are no defaults, so a deployment with a
+    # missing setting fails at start instead of connecting somewhere wrong.
+    catalogue-url: ${NITASI_CATALOGUE_DB_URL}
+    catalogue-username: ${NITASI_CATALOGUE_DB_USER}
+    # The password is NITASI_CATALOGUE_DB_PASSWORD. The core reads it, like every secret, as it
+    # is written and not through a placeholder here, which would rewrite a password that held "${".
+    # PostgreSQL's sslmode for every database connection. Only a developer machine and the
+    # pipeline, whose databases are throwaway, say "disable".
+    database-ssl-mode: ${NITASI_DB_SSL_MODE:verify-full}
+    # The tenant databases are not named here: the catalogue lists them, each with the name of
+    # the core's own login to it (never the owner role's). The secret behind a name comes from
+    # NITASI_CREDENTIAL_<NAME>_USER and _PASSWORD until the secrets store exists (P1-30).
+    # Migrations run in a separate step (`migrate`), with their own settings.
 
 server:
   shutdown: graceful
@@ -26,3 +35,15 @@ management:
     health:
       probes:
         enabled: true
+      group:
+        # Ready means: started, the catalogue has been read, so the core knows its tenants, and
+        # one database has passed the core's check, so the core can serve somebody.
+        # Liveness leaves the catalogue out on purpose: a catalogue that is down must not make
+        # the platform restart cores that still serve the tenants they know.
+        readiness:
+          include: readinessState, tenancy
+  health:
+    # Spring Boot's own database check asks the DataSource for a connection with no tenant,
+    # which the routing refuses by design. The `tenancy` check replaces it.
+    db:
+      enabled: false

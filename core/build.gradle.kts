@@ -41,6 +41,9 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    // The connection pools of the routing: one for each tenant database (sa.nitasi.core.tenancy.routing).
+    // Spring Boot's JDBC starter brings it and sets its version; it is named here because the code names it.
+    implementation("com.zaxxer:HikariCP")
     // Flyway alone, without Spring Boot's starter: the running core must never migrate at start.
     // Migrations run in a separate step as the owner role (`migrate`, see sa.nitasi.migrate).
     implementation("org.flywaydb:flyway-core")
@@ -76,14 +79,18 @@ val localDatabases: Map<String, String> = run {
     val host = System.getenv("NITASI_DB_HOST") ?: "localhost"
     val password = "nitasi-local-only"
     mapOf(
-        "NITASI_DB_URL" to "jdbc:postgresql://$host:5432/nitasi_shared_01",
-        "NITASI_DB_USER" to "nitasi_core_shared_01",
-        "NITASI_DB_PASSWORD" to password,
-        // The core's login to the catalogue. The tests use it; the core reads the catalogue
-        // from step 5 of P1-01.
+        // The core's login to the catalogue, which lists the tenant databases.
         "NITASI_CATALOGUE_DB_URL" to "jdbc:postgresql://$host:5432/nitasi_catalogue",
         "NITASI_CATALOGUE_DB_USER" to "nitasi_core_catalogue",
         "NITASI_CATALOGUE_DB_PASSWORD" to password,
+        // The core's own login to each tenant database, under the name that the catalogue gives
+        // it (local/core/<database>).
+        "NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER" to "nitasi_core_shared_01",
+        "NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_PASSWORD" to password,
+        "NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER" to "nitasi_core_dedicated_01",
+        "NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD" to password,
+        // The local databases are throwaway and have no certificate.
+        "NITASI_DB_SSL_MODE" to "disable",
         "NITASI_MIGRATE_CATALOGUE_URL" to "jdbc:postgresql://$host:5432/nitasi_catalogue",
         "NITASI_MIGRATE_CATALOGUE_USER" to "nitasi_owner",
         "NITASI_MIGRATE_CATALOGUE_PASSWORD" to password,

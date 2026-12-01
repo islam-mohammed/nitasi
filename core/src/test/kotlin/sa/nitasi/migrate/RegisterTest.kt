@@ -4,6 +4,8 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.flywaydb.core.api.MigrationVersion
 import org.junit.jupiter.api.Test
+import org.springframework.core.env.MapPropertySource
+import org.springframework.core.env.StandardEnvironment
 import java.util.UUID
 
 /** Credentials, the development registration's settings, and the version check. No database needed. */
@@ -49,6 +51,35 @@ class RegisterTest {
 
         assertThatThrownBy { EnvironmentCredentials.requireDistinct(listOf("hospital-1/owner", "hospital.1/owner")) }
             .hasMessageContaining("hospital-1/owner and hospital.1/owner")
+    }
+
+    @Test
+    fun `a secret is read as it is written, even where Spring would rewrite it`() {
+        // Only what the test puts in it, not this machine's own settings.
+        val environment = StandardEnvironment().apply {
+            propertySources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)
+            propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME)
+        }
+        environment.propertySources.addFirst(
+            MapPropertySource(
+                "test",
+                mapOf(
+                    "KNOWN" to "replaced",
+                    "NITASI_CREDENTIAL_LOCAL_OWNER_USER" to "nitasi_owner",
+                    "NITASI_CREDENTIAL_LOCAL_OWNER_PASSWORD" to "ab\${KNOWN}cd\${UNKNOWN}ef",
+                ),
+            ),
+        )
+        environment.propertySources.addLast(MapPropertySource("later", mapOf("NITASI_CREDENTIAL_LOCAL_OWNER_USER" to "from-a-later-place")))
+
+        val owner = EnvironmentCredentials(RawSettings.of(environment)).owner("local/owner")
+
+        assertThat(owner.password).isEqualTo("ab\${KNOWN}cd\${UNKNOWN}ef")
+        assertThat(owner.user).describedAs("the first place that holds it wins, as in Spring").isEqualTo("nitasi_owner")
+        assertThat(RawSettings.of(environment)("NITASI_NOT_SET_ANYWHERE")).isNull()
+        // What Spring's own lookup does with the same value: it fails, and its message quotes the secret.
+        assertThatThrownBy { environment.getProperty("NITASI_CREDENTIAL_LOCAL_OWNER_PASSWORD") }
+            .hasMessageContaining("ab\${KNOWN}cd")
     }
 
     // The register

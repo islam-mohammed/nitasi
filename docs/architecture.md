@@ -16,10 +16,11 @@ This page is the short version for anyone working in the code.
   never written into a core module.
 - **One cell per country.** Patient data for Saudi Arabia stays in Saudi Arabia.
 - **Customers kept apart.** How one customer's data is separated from another's is designed in
-  [tenancy.md](tenancy.md). It is built in nine steps. The first four are in place: the database
+  [tenancy.md](tenancy.md). It is built in nine steps. The first five are in place: the database
   roles with a separate migration step, the table pattern with the test that enforces it, the
-  `tenancy` module with the catalogue of tenants, and a migration step that takes its databases
-  from that catalogue and inspects each one before and after it changes it.
+  `tenancy` module with the catalogue of tenants, a migration step that takes its databases
+  from that catalogue and inspects each one before and after it changes it, and the routing,
+  which gives each piece of work a connection to its own tenant's database and to no other.
 
 ## Technology
 
