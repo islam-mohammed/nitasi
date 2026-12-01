@@ -52,9 +52,10 @@ class OrganisationTypesTest {
     }
 
     @Test
-    fun `the department kinds are the list in the design, stored as the database holds them`() {
+    fun `the department kinds are the clinical advisor's list, stored as the database holds them`() {
         assertThat(DepartmentKind.entries.map { it.stored }).containsExactly(
-            "ward", "outpatient_clinic", "emergency", "pharmacy", "laboratory", "imaging", "administration",
+            "outpatient_clinic", "emergency", "day_care", "ward", "critical_care", "procedural_unit",
+            "laboratory", "imaging", "pharmacy", "rehabilitation", "administration",
         )
         DepartmentKind.entries.forEach { assertThat(DepartmentKind.fromStored(it.stored)).isEqualTo(it) }
         assertThatThrownBy { DepartmentKind.fromStored("WARD") }.isInstanceOf(IllegalArgumentException::class.java)

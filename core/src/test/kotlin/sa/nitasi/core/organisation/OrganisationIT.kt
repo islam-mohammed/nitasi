@@ -372,6 +372,16 @@ internal class OrganisationIT {
     }
 
     @Test
+    fun `every kind the module offers is one the database takes, and reads back the same`() {
+        val facility = newFacility(clinicA)
+
+        DepartmentKind.entries.forEach { kind ->
+            val added = newDepartment(clinicA, facility.id, kind = kind)
+            assertThat(asTenant(clinicA) { organisation.department(added.id) }!!.kind).describedAs(kind.stored).isEqualTo(kind)
+        }
+    }
+
+    @Test
     fun `the database refuses what the module refuses, whoever writes it`() {
         val facility = newFacility(clinicA)
         val insertFacility = "insert into facility (tenant_id, code, name_ar, name_en, time_zone) values (?, ?, ?, ?, ?)"

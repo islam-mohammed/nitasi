@@ -463,8 +463,20 @@ catalogue is back: a hospital that keeps working matters more than a suspension 
 - Facilities and departments are switched off, never deleted, because records refer to them.
 - A department belongs to one facility. A central laboratory that serves several branches is a
   department of one facility that takes orders from the others.
-- The list of department kinds (ward, outpatient clinic, emergency, pharmacy, laboratory, imaging,
-  administration) is a proposal for the clinical advisors to confirm.
+- A department is one of eleven kinds, the list the clinical advisor gave on 1 December 2026:
+  outpatient clinic, emergency, day care (bedded procedures and infusions with no overnight stay),
+  ward, critical care (ICU, NICU, PICU, CCU), procedural unit (operating theatres, catheterisation
+  laboratory, labour and delivery), laboratory, imaging, pharmacy, rehabilitation (physiotherapy,
+  occupational and speech therapy), and administration. A kind is a category: a tenant has as
+  many departments of a kind as it needs, such as registration and billing under administration.
+- The department and its kind describe the hospital as it is run. They are not what a claim
+  says, and nothing derives claim codes from them (the clinical advisor's advice, 1 December 2026).
+  A claim's encounter class (NPHIES: outpatient, emergency, short stay, inpatient) comes from the
+  encounter, since a day-care patient who stays overnight is claimed as an inpatient. A payer's
+  department or service code comes from a mapping that billing and claims keep for each
+  department, per payer portal, with the codes supplied by the country pack (P1-13, P3-02, P3-10,
+  P7-06). A hospital can then split, merge or rename departments without breaking a claim, and a
+  claim keeps the codes it was sent with.
 - Numbers that an authority issues to a site, such as a licence number, belong to the country pack
   (P1-13), not to these tables.
 - `outbox_event` gains `tenant_id` and the pattern.
@@ -480,7 +492,7 @@ only through `OrganisationChanges`, always for the tenant bound to the work.
   it reads the same on an Arabic and an English screen. Names in Arabic and English: not empty,
   at most 200 characters, no space at either end and no line break. A facility's time zone is a
   named region such as `Asia/Riyadh`, never a bare offset. A department's kind is one of the
-  seven above. The database checks each of these too, so no other way of writing can break them.
+  eleven above. The database checks each of these too, so no other way of writing can break them.
 - **A parent department is in the same facility.** A key on (tenant, facility, parent) makes the
   database refuse anything else, and a department cannot be its own parent. A department's code,
   kind, facility and parent never change; only its names do. A facility's names and time zone

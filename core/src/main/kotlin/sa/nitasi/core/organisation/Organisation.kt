@@ -101,16 +101,37 @@ data class NewDepartment(
 )
 
 /**
- * The kinds of department. The list is the one proposed in docs/tenancy.md, for the clinical
- * advisors to confirm; the database holds the same list.
+ * The kinds of department, as the clinical advisor gave them on 1 December 2026 (docs/tenancy.md).
+ * The database holds the same list. Each kind is one category; a tenant has as many departments
+ * of a kind as it needs, such as a cardiology and a paediatric clinic, or registration and billing
+ * under administration.
+ *
+ * A kind describes the hospital as it is run, never what a claim says, and no claim code is
+ * derived from it (docs/tenancy.md). A claim's encounter class comes from the encounter, and a
+ * payer's department code from a mapping that billing and claims keep for each department.
  */
 enum class DepartmentKind(val stored: String) {
-    WARD("ward"),
+    /** Scheduled consultations and specialty clinics. */
     OUTPATIENT_CLINIC("outpatient_clinic"),
+    /** Unscheduled acute and trauma care, and triage, around the clock. */
     EMERGENCY("emergency"),
-    PHARMACY("pharmacy"),
+    /** Bedded procedures and infusions with no overnight stay: day surgery, endoscopy, chemotherapy, dialysis. */
+    DAY_CARE("day_care"),
+    /** General medical and surgical beds for overnight stays. */
+    WARD("ward"),
+    /** High-acuity beds: ICU, NICU, PICU, CCU. */
+    CRITICAL_CARE("critical_care"),
+    /** Operating theatres, catheterisation laboratory, labour and delivery. */
+    PROCEDURAL_UNIT("procedural_unit"),
+    /** Pathology, blood bank, microbiology, biochemistry. */
     LABORATORY("laboratory"),
+    /** X-ray, CT, MRI, ultrasound, nuclear medicine. */
     IMAGING("imaging"),
+    /** Medicines dispensed to inpatients and outpatients. */
+    PHARMACY("pharmacy"),
+    /** Physiotherapy, occupational therapy, speech therapy. */
+    REHABILITATION("rehabilitation"),
+    /** Registration, medical records, billing and claims, finance, IT and other support. */
     ADMINISTRATION("administration"),
     ;
 

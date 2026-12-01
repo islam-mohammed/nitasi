@@ -44,7 +44,7 @@ create table department (
     code        text    not null,
     name_ar     text    not null,
     name_en     text    not null,
-    -- The list proposed in docs/tenancy.md, for the clinical advisors to confirm.
+    -- The list the clinical advisor gave on 1 December 2026 (docs/tenancy.md).
     kind        text    not null,
     active      boolean not null default true,
     primary key (tenant_id, id),
@@ -58,7 +58,8 @@ create table department (
     constraint department_name_ar check (char_length(name_ar) <= 200 and name_ar ~ '^[^[:space:][:cntrl:]]([^[:cntrl:]]*[^[:space:][:cntrl:]])?$'),
     constraint department_name_en check (char_length(name_en) <= 200 and name_en ~ '^[^[:space:][:cntrl:]]([^[:cntrl:]]*[^[:space:][:cntrl:]])?$'),
     constraint department_kind check (kind in (
-        'ward', 'outpatient_clinic', 'emergency', 'pharmacy', 'laboratory', 'imaging', 'administration'
+        'outpatient_clinic', 'emergency', 'day_care', 'ward', 'critical_care', 'procedural_unit',
+        'laboratory', 'imaging', 'pharmacy', 'rehabilitation', 'administration'
     ))
 );
 
