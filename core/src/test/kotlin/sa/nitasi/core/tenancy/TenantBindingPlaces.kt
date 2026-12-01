@@ -12,8 +12,16 @@ import com.tngtech.archunit.core.domain.JavaClasses
  */
 object TenantBindingPlaces {
 
-    /** Fully qualified class name to the place it is. None yet: step 7 adds the web request. */
-    val listed: List<BindingPlace> = emptyList()
+    /** Fully qualified class name to the place it is. */
+    val listed: List<BindingPlace> = listOf(
+        // Agreed by the owner on 1 December 2026, when step 7 of P1-01 started.
+        BindingPlace(
+            "sa.nitasi.core.tenancy.web.TenantFromAddress",
+            BindingPlace.Place.WEB_REQUEST,
+            "Binds the tenant that the request's address leads to, and only when the sign-in names that same tenant; " +
+                "for the rest of that request only",
+        ),
+    )
 }
 
 /** One class that may bind a tenant, which of the design's places it is, and why. */

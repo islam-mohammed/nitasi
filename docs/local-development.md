@@ -112,11 +112,15 @@ tests:
 | `NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER`, `_PASSWORD`, and the same for `NITASI_DEDICATED_01` | The core's login to each tenant database. `local/core/nitasi_shared_01` is the credential name that the catalogue holds |
 | `NITASI_DB_SSL_MODE` | PostgreSQL's `sslmode` for every connection. `disable` here, because the local databases have no certificate. Without it the core demands `verify-full` |
 
-`/actuator/health/readiness` answers UP once the core has read the catalogue and one database has
-passed its check. The core checks each listed database as soon as it starts, and logs either
-"passed its check and is served" or "is not served" with the reason. If a database is not served
-because its login "breaks the rules in docs/tenancy.md", that login could get round the
-protection between customers. Either the core was given the wrong login, such as the superuser:
+The core serves tenants on port 8080 and its health on port 8081, which the gateway never
+exposes. On port 8080 every request is checked for its address (docs/tenancy.md, "Finding the
+tenant"), so `http://localhost:8080` answers 404: `localhost` is no tenant's address.
+
+`http://localhost:8081/actuator/health/readiness` answers UP once the core has read the catalogue
+and one database has passed its check. The core checks each listed database as soon as it starts,
+and logs either "passed its check and is served" or "is not served" with the reason. If a database
+is not served because its login "breaks the rules in docs/tenancy.md", that login could get round
+the protection between customers. Either the core was given the wrong login, such as the superuser:
 use the core's own login above. Or the local database is older than the setup script: bring it
 up to date as described next. The core checks again once a minute, so no restart is needed.
 

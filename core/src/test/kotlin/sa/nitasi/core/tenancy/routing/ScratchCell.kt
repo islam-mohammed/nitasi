@@ -113,6 +113,11 @@ internal class ScratchCell(name: String) {
         return TenantId.of(id)
     }
 
+    /** Gives [tenant] the web address [host] in the catalogue, as the command that creates a tenant will. */
+    fun addAddress(host: String, tenant: TenantId) {
+        catalogue.asOwner { it.update("insert into tenant_address (host, tenant_id) values (?, ?)", host, tenant.value) }
+    }
+
     fun setStatus(tenant: TenantId, status: String) {
         catalogue.asOwner { it.update("update tenant set status = ? where id = ?", status, tenant.value) }
     }

@@ -36,18 +36,34 @@ internal data class ListedDatabase(
     override fun toString() = "$host:$port/$name ($kind)"
 }
 
-/** A tenant as the catalogue lists it. */
-internal data class ListedTenant(val id: TenantId, val status: String, val databaseId: UUID) {
+/**
+ * A tenant as the catalogue lists it, with the web addresses that lead to it and what its sign-in
+ * page shows. The logo is not read here: at up to 256 KiB for each tenant, reading every logo
+ * once a minute would cost more than it is worth.
+ */
+internal data class ListedTenant(
+    val id: TenantId,
+    val status: String,
+    val databaseId: UUID,
+    val addresses: List<String> = emptyList(),
+    val signInPage: SignInPage = SignInPage("", "", emptyList()),
+) {
     /** Only an active tenant is served. */
     val isActive: Boolean get() = status == "active"
 }
+
+/** What the sign-in page of a tenant shows, read before anyone signs in (docs/tenancy.md, "Finding the tenant"). */
+internal data class SignInPage(val displayNameAr: String, val displayNameEn: String, val languages: List<String>)
 
 /** The catalogue as it was at one moment. Never changed once made. */
 internal class CatalogueSnapshot(
     val databases: Map<UUID, ListedDatabase>,
     val tenants: Map<TenantId, ListedTenant>,
     val readAt: Instant,
-)
+) {
+    /** Each web address, in lower case, and the tenant it leads to. The catalogue keeps each address once. */
+    val byAddress: Map<String, ListedTenant> = tenants.values.flatMap { tenant -> tenant.addresses.map { it to tenant } }.toMap()
+}
 
 /**
  * Reads the catalogue as the core's own login there, which can only read it. Keeps the last
@@ -116,13 +132,16 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
                 }
                 loginChecked = true
             }
-            // One statement, so that the databases and the tenants are read at the same moment.
+            // One statement, so that the databases, the tenants and their addresses are read at
+            // the same moment.
             val databases = LinkedHashMap<UUID, ListedDatabase>()
             val tenants = LinkedHashMap<TenantId, ListedTenant>()
             jdbc.query(
                 """
                 select d.id as database_id, d.kind, d.host, d.port, d.database_name, d.credential_name,
-                       t.id as tenant_id, t.status
+                       t.id as tenant_id, t.status, t.display_name_ar, t.display_name_en, t.languages,
+                       coalesce((select array_agg(a.host order by a.host) from tenant_address a where a.tenant_id = t.id),
+                                '{}') as addresses
                   from tenant_database d
                   left join tenant t on t.database_id = d.id
                  order by d.host, d.port, d.database_name
@@ -141,7 +160,17 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
                     }
                     row.getObject("tenant_id", UUID::class.java)?.let {
                         val tenant = TenantId.of(it)
-                        tenants[tenant] = ListedTenant(tenant, row.getString("status"), database)
+                        tenants[tenant] = ListedTenant(
+                            id = tenant,
+                            status = row.getString("status"),
+                            databaseId = database,
+                            addresses = textArray(row.getArray("addresses")),
+                            signInPage = SignInPage(
+                                displayNameAr = row.getString("display_name_ar"),
+                                displayNameEn = row.getString("display_name_en"),
+                                languages = textArray(row.getArray("languages")),
+                            ),
+                        )
                     }
                 },
             )
@@ -149,6 +178,14 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
         },
     )!!
 }
+
+/** A PostgreSQL text array as a list. The array is read in full here and freed, so nothing stays on the connection. */
+private fun textArray(array: java.sql.Array): List<String> =
+    try {
+        (array.array as Array<*>).map { it as String }
+    } finally {
+        array.free()
+    }
 
 /**
  * A failure in one line, for a log and for the health details. A driver's message holds no

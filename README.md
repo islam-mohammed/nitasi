@@ -59,7 +59,8 @@ You need Java 25, Node.js 26 and Docker.
 # 1. Start the local services (PostgreSQL, Kafka, Keycloak, Temporal, file storage)
 docker compose up -d --wait
 
-# 2. Migrate the local databases, then run the core service (http://localhost:8080/actuator/health)
+# 2. Migrate the local databases, then run the core service. It serves tenants on port 8080 and
+#    its health on port 8081 (http://localhost:8081/actuator/health).
 cd core
 ./gradlew migrate -Plocal
 SPRING_PROFILES_ACTIVE=local ./gradlew bootRun

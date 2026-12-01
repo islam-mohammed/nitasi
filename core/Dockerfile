@@ -19,5 +19,6 @@ COPY --from=layers /work/out/snapshot-dependencies/ ./
 COPY --from=layers /work/out/application/ ./
 # Not root. A number, so that Kubernetes can verify it.
 USER 10001:10001
-EXPOSE 8080
+# 8080 serves tenants through the gateway; 8081 is health, for the platform only.
+EXPOSE 8080 8081
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]

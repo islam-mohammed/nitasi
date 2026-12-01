@@ -173,7 +173,8 @@ jobs:
             -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD="$PASSWORD" \
             -e NITASI_DB_SSL_MODE=disable nitasi/core:amd64
           # Ready means that the core has read the catalogue and can serve at least one database.
-          if ! timeout 120 sh -c 'until curl -fsS http://localhost:8080/actuator/health/readiness | grep -q UP; do sleep 2; done'; then
+          # Health has a port of its own; the public port 8080 serves tenants only.
+          if ! timeout 120 sh -c 'until curl -fsS http://localhost:8081/actuator/health/readiness | grep -q UP; do sleep 2; done'; then
             docker logs app
             exit 1
           fi
@@ -187,6 +188,16 @@ jobs:
             docker logs app
             exit 1
           fi
+          # The public port answers only an address that the catalogue lists. localhost is none,
+          # and the health endpoints are not there.
+          for path in /api/sign-in-page /actuator/health; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080$path")
+            if [ "$status" != 404 ]; then
+              echo "The public port answered $path with $status, not 404"
+              docker logs app
+              exit 1
+            fi
+          done
 
       - name: Start the web app and require that it serves the page
         if: matrix.image == 'web'

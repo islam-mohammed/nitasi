@@ -25,8 +25,18 @@ nitasi:
 
 server:
   shutdown: graceful
+  # The tenant comes from the host name of each request as the cell's gateway passes it on
+  # (docs/tenancy.md, "Finding the tenant"). The core reads no X-Forwarded-Host, Forwarded or
+  # X-Forwarded-For header: a client can set them. Spring Boot would read them by itself on
+  # Kubernetes, so this is said here and never left to the platform.
+  forward-headers-strategy: none
 
 management:
+  # The health endpoints have a port of their own, which the platform reaches and the gateway
+  # never exposes. The public port then serves tenants only, and every request on it is checked
+  # for its address, with no path left out.
+  server:
+    port: 8081
   endpoints:
     web:
       exposure:
