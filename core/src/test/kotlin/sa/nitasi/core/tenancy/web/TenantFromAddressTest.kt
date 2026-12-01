@@ -55,6 +55,17 @@ class TenantFromAddressTest {
             "clinic-a.nitasi.test:443", "clinic-a.nitasi.test/x", "عيادة.nitasi.test", "a".repeat(250) + ".test").forEach {
             assertThat(TenantFromAddress.addressOf(it)).describedAs(it).isNull()
         }
+
+        // Every label below is valid, so only the length decides: at most 253 characters, as in the
+        // catalogue, plus the final dot that may end a full name.
+        val labels = List(3) { "a".repeat(63) }.joinToString(".")
+        val longest = "$labels.${"b".repeat(56)}.test"
+        assertThat(longest).hasSize(253)
+        assertThat(TenantFromAddress.addressOf(longest)).isEqualTo(longest)
+        assertThat(TenantFromAddress.addressOf("$longest.")).isEqualTo(longest)
+        listOf("$labels.${"b".repeat(57)}.test", "$labels.${"b".repeat(57)}.test.", "$labels.$labels.test").forEach {
+            assertThat(TenantFromAddress.addressOf(it)).describedAs("%d characters", it.length).isNull()
+        }
     }
 
     @Test

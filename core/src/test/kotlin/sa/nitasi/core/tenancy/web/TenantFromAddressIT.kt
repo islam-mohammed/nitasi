@@ -233,6 +233,17 @@ internal class TenantFromAddressIT(
     }
 
     @Test
+    fun `an HTTP 1_0 request without a Host header reaches the check and leads nowhere`() {
+        // HTTP/1.0 does not require a Host header, so the server lets this one through. The core
+        // then has no address, and answers as for an unknown one.
+        val calls = whoAmI.calls.get()
+        val noHost = RawHttp.send(port, "GET /api/test/who-am-i HTTP/1.0\r\n${signedInAs(cell.clinicA)}\r\n\r\n")
+        assertRefused(noHost, 404, null)
+        assertRefused(RawHttp.send(port, "GET ${TenantFromAddress.SIGN_IN_PAGE_PATH} HTTP/1.0\r\n\r\n"), 404, null)
+        assertThat(whoAmI.calls.get()).isEqualTo(calls)
+    }
+
+    @Test
     fun `a tenant whose database cannot be used is answered 503, and only that tenant`() {
         val refused = whoAmI(UNREACHABLE, unreachable)
         assertRefused(refused, 503, "tenant_unavailable")
@@ -263,6 +274,12 @@ internal class TenantFromAddressIT(
     fun `health is on a port of its own, which takes any host, and the public port does not serve it`() {
         assertThat(RawHttp.get(managementPort, "anything", "/actuator/health/liveness").status).isEqualTo(200)
         assertThat(RawHttp.get(managementPort, CLINIC_A, "/actuator/health/liveness").status).isEqualTo(200)
+        // The health port serves health only: none of the core's own paths are there.
+        val calls = whoAmI.calls.get()
+        listOf(TenantFromAddress.SIGN_IN_PAGE_PATH, "/api/test/who-am-i").forEach { path ->
+            assertThat(RawHttp.get(managementPort, CLINIC_A, path, signedInAs(cell.clinicA)).status).describedAs(path).isEqualTo(404)
+        }
+        assertThat(whoAmI.calls.get()).isEqualTo(calls)
 
         assertRefused(get("localhost", "/actuator/health"), 404, null)
         assertRefused(get(CLINIC_A, "/actuator/health"), 401, "sign_in_required")

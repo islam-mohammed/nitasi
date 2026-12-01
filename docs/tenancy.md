@@ -133,7 +133,9 @@ request to the core's public port, and it is the only place on the web side that
   none`), and says so itself, because Spring Boot would read them by itself on Kubernetes. Case,
   a final dot and the port do not matter; an IP address or `localhost` is no address. A request
   whose request line names one host and whose Host header names another, or that has two Host
-  headers or none, is refused by the server (400) before the core sees it.
+  headers, is refused by the server (400) before the core sees it, and so is an HTTP/1.1 request
+  with no Host header. HTTP/1.0 does not require one: such a request reaches the check with no
+  address and is answered 404.
 - **The catalogue's addresses are read with its tenants**, once a minute and in the same statement,
   so an address and its tenant's status always come from one reading.
 - **Answers.** As in the table above, with two choices made while building: an address that leads
