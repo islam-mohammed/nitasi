@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 to 5 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. Steps 1 to 6 of 9 are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -471,6 +471,41 @@ catalogue is back: a hospital that keeps working matters more than a suspension 
 - A tenant is created by a command that an operator runs, with the customer's setup choices.
   Screens come with the setup playbook (P6-10).
 
+**As built (step 6).** The `organisation` module owns the facility and department tables
+(tenant migration V5). Other modules read them through `OrganisationDirectory` and change them
+only through `OrganisationChanges`, always for the tenant bound to the work.
+
+- **What a facility and a department hold.** A code, unique among the tenant's facilities, or
+  among one facility's departments: 1 to 20 capital Latin letters, digits and inner hyphens, so
+  it reads the same on an Arabic and an English screen. Names in Arabic and English: not empty,
+  at most 200 characters, no space at either end and no line break. A facility's time zone is a
+  named region such as `Asia/Riyadh`, never a bare offset. A department's kind is one of the
+  seven above. The database checks each of these too, so no other way of writing can break them.
+- **A parent department is in the same facility.** A key on (tenant, facility, parent) makes the
+  database refuse anything else, and a department cannot be its own parent. A department's code,
+  kind, facility and parent never change; only its names do. A facility's names and time zone
+  may change; its code does not.
+- **Switched off from the bottom up, switched on from the top down.** A facility is not switched
+  off while one of its departments is on, nor a department while one under it is on. Nothing is
+  added to, or switched on in, a facility or under a department that is off. Nothing is deleted:
+  the core has no right to.
+- **Two changes take turns.** A change to a facility's departments first locks the facility's row
+  (`for no key update`, which does not hold up records of other modules that refer to it), so
+  two requests at once cannot break the rules above between them.
+- **Events.** Each change that changes something writes one event to `outbox_event` in the same
+  transaction, so the change and its event commit together or not at all: `FacilityAdded`,
+  `FacilityChanged`, `FacilitySwitchedOff`, `FacilitySwitchedOn`, `DepartmentAdded`,
+  `DepartmentRenamed`, `DepartmentSwitchedOff`, `DepartmentSwitchedOn`. The aggregate is
+  `Facility` or `Department` with its ID, and the payload is the record as it now stands, built
+  by the database from the row itself, with `schemaVersion` 1. A change that changes nothing,
+  such as switching off what is off, writes none. The relay that publishes them is P1-07; their
+  schemas and the checks on them are P1-08.
+- **Not built here.** Changing a department's parent, code or kind, or moving it to another
+  facility: they come with the setup screens (P6-10), which will need a check against a loop of
+  parents. That every tenant has a facility is the job of the command that creates a tenant
+  (step 8). Choosing the facility a session works in arrives with sign-in and the app shell
+  (P1-02, P1-21). No cache: a lookup is one read by key.
+
 ## Changing the databases (migrations)
 
 - There are two sets of migrations: one for the catalogue, one for tenant databases. Every tenant
@@ -714,7 +749,7 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 ## Build order
 
 Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-to 5 are built.
+to 6 are built.
 
 | Step | What it delivers |
 | --- | --- |

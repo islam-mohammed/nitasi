@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import sa.nitasi.core.ScratchTenantDatabase
 import sa.nitasi.core.TestDatabases
+import java.io.File
 import java.net.URI
 import java.util.UUID
 
@@ -28,6 +29,18 @@ class MigrationFromRegisterIT {
     private val three = ScratchTenantDatabase("regthree", empty)
     private val catalogue = ScratchTenantDatabase("regcat", CatalogueMigrations::migrate)
     private val all = listOf(one, two, three, catalogue)
+
+    /**
+     * The tenant migrations of this build, "1", "2", ..., read from the files themselves rather
+     * than written here, so that a new migration does not need a change to this test.
+     */
+    private val versions: List<String> = File(javaClass.getResource("/db/migration")!!.toURI())
+        .list { _, name -> name.matches(Regex("""V\d+__.+\.sql""")) }!!
+        .map { it.removePrefix("V").substringBefore("__") }
+        .sortedBy { it.toInt() }
+        .also { check(it.size >= 2) { "Expected at least two tenant migrations, found $it" } }
+    private val latest = versions.last()
+    private val previous = versions[versions.size - 2]
 
     private val server = URI(TestDatabases.adminUrl.removePrefix("jdbc:"))
 
@@ -81,7 +94,7 @@ class MigrationFromRegisterIT {
         migrateEverything(settingsFor(), credentials)
 
         listOf(one, two).forEach {
-            assertThat(historyRows(it)).describedAs(it.database).containsExactly("1", "2", "3", "4")
+            assertThat(historyRows(it)).describedAs(it.database).containsExactlyElementsOf(versions)
             assertThat(it.asCore { jdbc -> SchemaVersion.problem(jdbc) }).describedAs(it.database).isNull()
         }
         // Not in the register, so not touched, though the step could have logged in to it.
@@ -97,7 +110,7 @@ class MigrationFromRegisterIT {
         register(two)
         migrateEverything(settingsFor(), credentials)
 
-        assertThat(historyRows(two)).containsExactly("1", "2", "3", "4")
+        assertThat(historyRows(two)).containsExactlyElementsOf(versions)
     }
 
     @Test
@@ -117,7 +130,7 @@ class MigrationFromRegisterIT {
         // Someone removes a lock by hand, and the release has a migration waiting for this database.
         two.asOwner {
             it.execute("alter table outbox_event no force row level security")
-            it.execute("delete from flyway_schema_history where version = '4'")
+            it.execute("delete from flyway_schema_history where version = '$latest'")
         }
         val before = historyRows(two)
 
@@ -131,7 +144,7 @@ class MigrationFromRegisterIT {
             .hasMessageContaining("T6")
             .hasMessageContaining("public.outbox_event")
 
-        assertThat(historyRows(one)).describedAs("before it").containsExactly("1", "2", "3", "4")
+        assertThat(historyRows(one)).describedAs("before it").containsExactlyElementsOf(versions)
         assertThat(historyRows(two)).describedAs("it, refused before the migration ran").isEqualTo(before)
         assertThat(hasHistory(three)).describedAs("after it").isFalse()
     }
@@ -156,9 +169,9 @@ class MigrationFromRegisterIT {
         migrateFully(one)
         assertThat(one.asCore { SchemaVersion.problem(it) }).isNull()
 
-        one.asOwner { it.execute("delete from flyway_schema_history where version = '4'") }
+        one.asOwner { it.execute("delete from flyway_schema_history where version = '$latest'") }
 
-        assertThat(one.asCore { SchemaVersion.problem(it) }).isEqualTo("it is at version 3 and this build needs 4")
+        assertThat(one.asCore { SchemaVersion.problem(it) }).isEqualTo("it is at version $previous and this build needs $latest")
     }
 
     @Test
@@ -169,7 +182,7 @@ class MigrationFromRegisterIT {
             .hasMessageContaining("nitasi_regmissing_scratch")
             .hasMessageContaining("The 1 database(s) before it are migrated; it and the 1 after it are not")
 
-        assertThat(historyRows(one)).containsExactly("1", "2", "3", "4")
+        assertThat(historyRows(one)).containsExactlyElementsOf(versions)
         assertThat(hasHistory(three)).isFalse()
     }
 
@@ -202,7 +215,7 @@ class MigrationFromRegisterIT {
 
         val applied = TenantMigrations.migrateChecked(one.jdbcUrl, owner.user, owner.password)
 
-        assertThat(applied).isEqualTo(4)
+        assertThat(applied).isEqualTo(versions.size)
         assertThat(TenantMigrations.structureProblems(one.jdbcUrl, owner.user, owner.password)).isEmpty()
         assertThat(one.asOwner { SchemaVersion.problem(it) }).isNull()
     }
