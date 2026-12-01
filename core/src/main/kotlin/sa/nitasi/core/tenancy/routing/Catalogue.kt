@@ -47,6 +47,11 @@ internal data class ListedTenant(
     val databaseId: UUID,
     val addresses: List<String> = emptyList(),
     val signInPage: SignInPage = SignInPage("", "", emptyList()),
+    /**
+     * For each of [addresses] that has one, the address of the tenant's sign-in pages that belongs
+     * to it (docs/sign-in.md). A sign-in for an address is accepted only from this one.
+     */
+    val signInAddresses: Map<String, String> = emptyMap(),
 ) {
     /** Only an active tenant is served. */
     val isActive: Boolean get() = status == "active"
@@ -63,6 +68,12 @@ internal class CatalogueSnapshot(
 ) {
     /** Each web address, in lower case, and the tenant it leads to. The catalogue keeps each address once. */
     val byAddress: Map<String, ListedTenant> = tenants.values.flatMap { tenant -> tenant.addresses.map { it to tenant } }.toMap()
+
+    /**
+     * The sign-in address that belongs to a web address, or null if the address is unknown or has
+     * none, and so cannot be signed in to. It comes from the address, never from a token.
+     */
+    fun signInAddressOf(address: String): String? = byAddress[address]?.signInAddresses?.get(address)
 }
 
 /**
@@ -141,7 +152,10 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
                 select d.id as database_id, d.kind, d.host, d.port, d.database_name, d.credential_name,
                        t.id as tenant_id, t.status, t.display_name_ar, t.display_name_en, t.languages,
                        coalesce((select array_agg(a.host order by a.host) from tenant_address a where a.tenant_id = t.id),
-                                '{}') as addresses
+                                '{}') as addresses,
+                       -- In the same order as the addresses, with null where an address has none.
+                       coalesce((select array_agg(a.sign_in_host order by a.host) from tenant_address a where a.tenant_id = t.id),
+                                '{}') as sign_in_addresses
                   from tenant_database d
                   left join tenant t on t.database_id = d.id
                  order by d.host, d.port, d.database_name
@@ -160,11 +174,15 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
                     }
                     row.getObject("tenant_id", UUID::class.java)?.let {
                         val tenant = TenantId.of(it)
+                        val addresses = textArray(row.getArray("addresses"))
+                        val signIn = nullableTextArray(row.getArray("sign_in_addresses"))
+                        check(signIn.size == addresses.size) { "The catalogue gave ${addresses.size} addresses and ${signIn.size} sign-in addresses for tenant $tenant" }
                         tenants[tenant] = ListedTenant(
                             id = tenant,
                             status = row.getString("status"),
                             databaseId = database,
-                            addresses = textArray(row.getArray("addresses")),
+                            addresses = addresses,
+                            signInAddresses = addresses.zip(signIn).mapNotNull { (address, signInAt) -> signInAt?.let { address to it } }.toMap(),
                             signInPage = SignInPage(
                                 displayNameAr = row.getString("display_name_ar"),
                                 displayNameEn = row.getString("display_name_en"),
@@ -183,6 +201,14 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
 private fun textArray(array: java.sql.Array): List<String> =
     try {
         (array.array as Array<*>).map { it as String }
+    } finally {
+        array.free()
+    }
+
+/** As [textArray], keeping each null where it is. */
+private fun nullableTextArray(array: java.sql.Array): List<String?> =
+    try {
+        (array.array as Array<*>).map { it as String? }
     } finally {
         array.free()
     }

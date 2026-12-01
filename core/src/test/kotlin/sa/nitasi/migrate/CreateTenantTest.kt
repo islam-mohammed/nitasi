@@ -43,6 +43,38 @@ class CreateTenantTest {
     }
 
     @Test
+    fun `each address signs in at its own sign-in address, in the same site`() {
+        assertThat(SignInAddresses.of("demo-clinic.$domain", "demo-clinic", domain)).isEqualTo("demo-clinic.login.$domain")
+        assertThat(SignInAddresses.of("his-hospital.example", "demo-clinic", domain)).isEqualTo("login.his-hospital.example")
+        // An own domain under the base domain is still an own domain.
+        assertThat(SignInAddresses.of("portal.demo-clinic.$domain", "demo-clinic", domain)).isEqualTo("login.portal.demo-clinic.$domain")
+    }
+
+    @Test
+    fun `nothing takes the place of Nitasi's own sign-in address or the ones under it`() {
+        assertThat(problems(request(shortName = "login"))).anyMatch { it.contains("--short-name \"login\" is kept") }
+        listOf("login.$domain", "demo.login.$domain", "a.b.login.$domain").forEach {
+            assertThat(problems(request(domains = listOf(it)))).describedAs(it).anyMatch { p -> p.contains("is under login.$domain") }
+        }
+        // Names that only look alike are free.
+        assertThat(problems(request(shortName = "login-clinic", domains = listOf("login.example.com", "xlogin.$domain")))).isEmpty()
+    }
+
+    @Test
+    fun `an address that is the sign-in address of another of the tenant's addresses is refused`() {
+        assertThat(problems(request(domains = listOf("his.example", "login.his.example"))))
+            .anyMatch { it.contains("\"login.his.example\" is the sign-in address of \"his.example\"") }
+    }
+
+    @Test
+    fun `an address with no room for its sign-in address is refused`() {
+        // 253 characters in all: an address, but too long to have login. in front of it.
+        val long = listOf("a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(58), "sa").joinToString(".")
+        assertThat(long).hasSize(253)
+        assertThat(problems(request(domains = listOf(long)))).singleElement().satisfies({ assertThat(it).contains("has no room for its sign-in address") })
+    }
+
+    @Test
     fun `the sign-in page offers the languages that the catalogue allows`() {
         listOf(listOf("ar"), listOf("en"), listOf("ar", "en"), listOf("en", "ar")).forEach { assertThat(problems(request(languages = it))).isEmpty() }
         listOf(emptyList(), listOf("fr"), listOf("ar", "ar"), listOf("ar", "en", "fr"), listOf("AR")).forEach {

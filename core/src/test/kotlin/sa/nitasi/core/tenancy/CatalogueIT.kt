@@ -213,6 +213,40 @@ class CatalogueIT {
         }
     }
 
+    @Test
+    fun `a sign-in address is a full name too, belongs to one address, and is never that address`(): Unit = scratch.asOwner { owner ->
+        val shared = database(owner, "shared", "scratch_sign_in")
+        try {
+            val clinic = tenant(owner, "clinic-sign-in", shared, "shared")
+            fun insert(host: String, signIn: String?) =
+                "insert into tenant_address (host, tenant_id, sign_in_host) values ('$host', '$clinic', ${signIn?.let { "'$it'" } ?: "null"})"
+            owner.execute(insert("clinic.nitasi.sa", "clinic.login.nitasi.sa"))
+            owner.execute(insert("portal.clinic.example", "login.portal.clinic.example"))
+            // An address made before sign-in addresses were kept has none, and is not refused for it.
+            owner.execute(insert("older.clinic.example", null))
+
+            listOf(
+                "Clinic.login.nitasi.sa",
+                "https://clinic.login.nitasi.sa",
+                "clinic.login.nitasi.sa:443",
+                "clinic.login.nitasi.sa/path",
+                "localhost",
+                "-clinic.login.nitasi.sa",
+                "a".repeat(250) + ".sa",
+            ).forEachIndexed { i, signIn -> assertRefused(owner, insert("bad-$i.clinic.example", signIn), "check constraint") }
+            // An address is not its own sign-in address.
+            assertRefused(owner, insert("same.clinic.example", "same.clinic.example"), "check constraint")
+            // One sign-in address belongs to one address.
+            assertRefused(owner, insert("second.clinic.example", "clinic.login.nitasi.sa"), "tenant_address_sign_in_host_key")
+            // And the core may not give one.
+            assertThat(owner.queryForObject("select has_column_privilege('${scratch.login}', 'tenant_address', 'sign_in_host', 'update')", Boolean::class.java)).isFalse()
+        } finally {
+            owner.execute("delete from tenant_address")
+            owner.execute("delete from tenant")
+            owner.execute("delete from tenant_database")
+        }
+    }
+
     // The rules can fail
 
     @Test
