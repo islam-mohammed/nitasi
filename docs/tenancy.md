@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 to 6 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. Steps 1 to 7 of 9 are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -125,6 +125,46 @@ binding defeats both. See [Known limits](#known-limits).
 Sign-in itself is P1-02. P1-01 builds the address lookup and the place where the token check plugs
 in. Until P1-02 is merged, the core offers no address that returns a tenant's data.
 
+**As built (step 7).** One filter, `TenantFromAddress` in `sa.nitasi.core.tenancy.web`, sees every
+request to the core's public port, and it is the only place on the web side that binds a tenant.
+
+- **The address is the request's host name as the core receives it.** The core reads no
+  `X-Forwarded-Host`, `Forwarded` or `X-Forwarded-For` header (`server.forward-headers-strategy:
+  none`), and says so itself, because Spring Boot would read them by itself on Kubernetes. Case,
+  a final dot and the port do not matter; an IP address or `localhost` is no address. A request
+  whose request line names one host and whose Host header names another, or that has two Host
+  headers or none, is refused by the server (400) before the core sees it.
+- **The catalogue's addresses are read with its tenants**, once a minute and in the same statement,
+  so an address and its tenant's status always come from one reading.
+- **Answers.** As in the table above, with two choices made while building: an address that leads
+  to a tenant still being set up is answered 404, like an unknown one, because nothing of it is
+  open yet; and a core that has never read the catalogue answers 503 to every request. A refusal
+  has no body beyond a short code (`{"error":"sign_in_required"}`, `tenant_not_active`,
+  `wrong_tenant`, `tenant_unavailable`) for the web app to choose its message, and never names a
+  database. 401 carries `WWW-Authenticate: Bearer`.
+- **Before sign-in** the only answer is `GET /api/sign-in-page`: the customer's names in Arabic
+  and English and its languages, from the catalogue, with no tenant bound, so no tenant database
+  can be read. Any other path or method, or the same path written differently, needs a sign-in.
+  The logo is not read into the core with the rest of the catalogue: at up to 256 KiB for each
+  tenant it would cost too much memory. It comes with the sign-in page (P1-02).
+- **The place where sign-in plugs in** is `SignInCheck`, public in the `tenancy` module. For each
+  request it answers no sign-in, a sign-in that is not valid, or a valid one that names one
+  tenant. Until P1-02 replaces it, the core's own answer is "no sign-in" for every request.
+- **The binding** is made only when the sign-in names the tenant that the address leads to, and
+  it lasts for the rest of that request. A sign-in that names another tenant is answered 403 and
+  written to the `sa.nitasi.security` log, with both tenants' IDs, until the audit log exists
+  (P1-05). The binding place is listed in `TenantBindingPlaces`, agreed by the owner on
+  1 December 2026.
+- **A refusal of the routing**, however Spring has wrapped it, becomes its answer: 503 when the
+  tenant's database cannot be used, for that tenant only, 403 for a tenant suspended since the
+  filter looked. Any other failure is left to Spring Boot's own error answer, which runs with no
+  tenant bound.
+- **Health is on a port of its own** (8081), which the platform reaches and the gateway never
+  exposes. The public port serves tenants only, so the filter covers every request on it and
+  leaves no path out; a check that skipped some paths could be got round by writing a path
+  another way.
+- **What the gateway must do** (P1-29) is in [known limit](#known-limits) 13.
+
 There is no user who sees all tenants. Support access by Nitasi staff to a customer's data has to
 be designed with permissions and emergency access (P1-04): asked for, limited in time, and written
 to that customer's audit log.
@@ -154,8 +194,8 @@ to that customer's audit log.
   (`TenantBindingRuleTest`) names every class in the core that uses `TenantBinder` and is not in
   `TenantBindingPlaces`, which lists each place with what it binds from and why. Any use counts,
   including a reference to the function, and a lambda or object counts as the class it is written
-  in. The list is empty until step 7 adds the web request. Planted classes prove the rule names
-  each way Kotlin can write a binding.
+  in. Step 7 listed the first place, the web request (`TenantFromAddress`). Planted classes prove
+  the rule names each way Kotlin can write a binding.
 - **What the build rule cannot see:** reflection, and a listed place that passes the binder on
   to other code through a function of its own. Both are left to review.
 - There is no query across tenants. Work for all tenants is a loop over tenants.
@@ -246,8 +286,8 @@ reach.
   refused when its connections fail.
 
 A refusal is a `TenantNotServed` with its reason: catalogue not read, unknown tenant, tenant not
-active, database refused, database unreachable. Step 7 turns each into the answer in the table
-under [Finding the tenant](#finding-the-tenant).
+active, database refused, database unreachable. The web side turns each into the answer in the
+table under [Finding the tenant](#finding-the-tenant) (step 7).
 
 ## What the database enforces
 
@@ -691,6 +731,17 @@ P1-01.
     closing the connection waits until the network gives up. Time limits on statements, which
     the comparison of dedicated and shared databases counts on, are not built; they belong with
     the speed check (P1-28) and the hosting (P1-29).
+13. **The core trusts the host name that reaches it.** It takes the tenant from the Host of each
+    request, so whatever can reach the core's public port directly can name any address. The
+    gateway and the network (P1-29) must therefore make sure that:
+    - the core's public port is reachable from the gateway only, and its health port from the
+      platform only;
+    - the gateway passes on the host name the user's browser asked for, unchanged, and serves
+      only the addresses of this cell, on a certificate for each;
+    - the gateway does not let a client's own `X-Forwarded-Host` or `Forwarded` header through
+      as if it were its own. The core does not read them, but a service added later might.
+
+    Until then, the tests stand in for the gateway: they send the Host header themselves.
 
 ## How far it scales and what it costs to replace
 
@@ -742,6 +793,10 @@ with a third, always as the core's own role:
 - A dedicated tenant deliberately routed to another's database: reads find nothing, writes are
   refused.
 - Unknown address, token for another tenant, suspended tenant: refused as in the table above.
+  Built in step 7: `TenantFromAddressIT` sends requests by hand, with the host names, headers and
+  request lines that a gateway or an attacker could send, to the whole core over a scratch cell.
+  `TenantFromAddressBeforeSignInIT` shows that the core as built answers no tenant data at any
+  address until sign-in exists.
 - A role that breaks R2, R4 or R5: the core refuses the database.
 
 Step 5 already proves the lines about connections, in `RoutingIT` and `RoutingUnderFaultsIT`:
@@ -756,7 +811,7 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 ## Build order
 
 Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-to 6 are built.
+to 7 are built.
 
 | Step | What it delivers |
 | --- | --- |

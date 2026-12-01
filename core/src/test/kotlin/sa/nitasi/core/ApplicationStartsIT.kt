@@ -41,11 +41,11 @@ internal class ApplicationStartsIT(
     @Autowired private val jdbc: JdbcTemplate,
     @Autowired private val transactions: TransactionTemplate,
     @Autowired private val routing: TenantRouting,
-    @Value("\${local.server.port}") private val port: Int,
+    @Value("\${local.management.port}") private val managementPort: Int,
 ) {
 
     private fun get(path: String): HttpResponse<String> = HttpClient.newHttpClient().send(
-        HttpRequest.newBuilder(URI("http://localhost:$port$path")).build(),
+        HttpRequest.newBuilder(URI("http://localhost:$managementPort$path")).build(),
         HttpResponse.BodyHandlers.ofString(),
     )
 

@@ -33,11 +33,12 @@ internal class NotReadyWithoutTheCatalogueIT(
     @Autowired private val jdbc: JdbcTemplate,
     @Autowired private val transactions: TransactionTemplate,
     @Autowired private val routing: TenantRouting,
+    @Value("\${local.management.port}") private val managementPort: Int,
     @Value("\${local.server.port}") private val port: Int,
 ) {
 
     private fun get(path: String): HttpResponse<String> = HttpClient.newHttpClient().send(
-        HttpRequest.newBuilder(URI("http://localhost:$port$path")).build(),
+        HttpRequest.newBuilder(URI("http://localhost:$managementPort$path")).build(),
         HttpResponse.BodyHandlers.ofString(),
     )
 
@@ -52,6 +53,15 @@ internal class NotReadyWithoutTheCatalogueIT(
         assertThat(get("/actuator/health/liveness").statusCode()).isEqualTo(200)
         // Why it is not ready stays in the log: the endpoint tells a caller no detail.
         assertThat(readiness.body()).doesNotContain("password", "catalogue")
+    }
+
+    @Test
+    fun `answers every web request 503, since it knows no address`() {
+        listOf("clinic-a.nitasi.test", "localhost").forEach { host ->
+            val response = sa.nitasi.core.tenancy.web.RawHttp.get(port, host, "/api/sign-in-page")
+            assertThat(response.status).describedAs(host).isEqualTo(503)
+            assertThat(response.body).isEqualTo("""{"error":"tenant_unavailable"}""")
+        }
     }
 
     @Test

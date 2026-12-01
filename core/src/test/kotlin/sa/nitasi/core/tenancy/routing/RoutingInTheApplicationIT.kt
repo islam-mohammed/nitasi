@@ -38,7 +38,7 @@ internal class RoutingInTheApplicationIT(
     @Autowired private val transactions: TransactionTemplate,
     @Autowired private val transactionManager: PlatformTransactionManager,
     @Autowired private val routing: TenantRouting,
-    @Value("\${local.server.port}") private val port: Int,
+    @Value("\${local.management.port}") private val managementPort: Int,
 ) {
 
     companion object {
@@ -145,7 +145,7 @@ internal class RoutingInTheApplicationIT(
     @Test
     fun `is ready once a database has passed its check`() {
         fun readiness() = HttpClient.newHttpClient().send(
-            HttpRequest.newBuilder(URI("http://localhost:$port/actuator/health/readiness")).build(),
+            HttpRequest.newBuilder(URI("http://localhost:$managementPort/actuator/health/readiness")).build(),
             java.net.http.HttpResponse.BodyHandlers.ofString(),
         ).statusCode()
 
