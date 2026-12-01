@@ -7,7 +7,9 @@ This page is the short version for anyone working in the code.
 ## Shape
 
 - **A modular monolith core.** One service, eight modules: patients, scheduling, clinical records,
-  orders, pharmacy, laboratory, dental, billing and claims. Module boundaries are enforced by a test.
+  orders, pharmacy, laboratory, dental, billing and claims. Two more serve them all: `tenancy`,
+  which keeps customers apart, and `organisation`, which holds each customer's facilities and
+  departments. Module boundaries are enforced by a test.
 - **Five satellite services,** added as they are needed: integration hub, AI gateway, real-time,
   analytics, imaging.
 - **Events as the backbone.** A module writes an event to an outbox table in the same transaction
@@ -16,11 +18,12 @@ This page is the short version for anyone working in the code.
   never written into a core module.
 - **One cell per country.** Patient data for Saudi Arabia stays in Saudi Arabia.
 - **Customers kept apart.** How one customer's data is separated from another's is designed in
-  [tenancy.md](tenancy.md). It is built in nine steps. The first five are in place: the database
+  [tenancy.md](tenancy.md). It is built in nine steps. The first six are in place: the database
   roles with a separate migration step, the table pattern with the test that enforces it, the
   `tenancy` module with the catalogue of tenants, a migration step that takes its databases
-  from that catalogue and inspects each one before and after it changes it, and the routing,
-  which gives each piece of work a connection to its own tenant's database and to no other.
+  from that catalogue and inspects each one before and after it changes it, the routing, which
+  gives each piece of work a connection to its own tenant's database and to no other, and each
+  tenant's facilities and departments, with an event for every change.
 
 ## Technology
 
