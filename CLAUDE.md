@@ -94,7 +94,10 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
   `@Transactional`. It is the routing (`docs/tenancy.md`, "The routing, as built"): it gives a
   connection only with a tenant bound, to that tenant's database, and a statement only inside a
   transaction. Never open a connection, a pool or a `DataSource` of your own, never pass the
-  tenant to the database yourself, and never keep a connection beyond its transaction.
+  tenant to the database yourself, never keep a connection beyond its transaction, and never
+  reach for the driver's own connection (`unwrap`, or the connection of a statement or of the
+  metadata). `DatabaseAccessRuleTest` fails the build on these calls; never change that rule to
+  make code pass.
 - The migration step reads the databases to migrate from the catalogue, and inspects each one
   with the structure rules before and after it changes it. Register a database in the catalogue;
   never list one in a setting. The catalogue holds the name of each owner credential, never the

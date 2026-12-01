@@ -108,17 +108,17 @@ tests:
 
 | Variable | What it is |
 | --- | --- |
-| `NITASI_CATALOGUE_DB_URL`, `_USER`, `_PASSWORD` | The catalogue and the core's login to it, which can only read. The address is plain: nothing may follow the database name |
+| `NITASI_CATALOGUE_DB_URL`, `_USER`, `_PASSWORD` | The catalogue and the core's login to it, which can only read. The address is plain: nothing may follow the database name. Passwords are read as they are written |
 | `NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER`, `_PASSWORD`, and the same for `NITASI_DEDICATED_01` | The core's login to each tenant database. `local/core/nitasi_shared_01` is the credential name that the catalogue holds |
 | `NITASI_DB_SSL_MODE` | PostgreSQL's `sslmode` for every connection. `disable` here, because the local databases have no certificate. Without it the core demands `verify-full` |
 
-`/actuator/health/readiness` answers UP once the core has read the catalogue. Soon after it
-starts, the core checks each listed database and logs either "passed its check and is served" or
-"is not served" with the reason. If a database is not served because its login "breaks the rules
-in docs/tenancy.md", that login could get round the protection between customers. Either the
-core was given the wrong login, such as the superuser: use the core's own login above. Or the
-local database is older than the setup script: bring it up to date as described next. The core
-checks again once a minute, so no restart is needed.
+`/actuator/health/readiness` answers UP once the core has read the catalogue and one database has
+passed its check. The core checks each listed database as soon as it starts, and logs either
+"passed its check and is served" or "is not served" with the reason. If a database is not served
+because its login "breaks the rules in docs/tenancy.md", that login could get round the
+protection between customers. Either the core was given the wrong login, such as the superuser:
+use the core's own login above. Or the local database is older than the setup script: bring it
+up to date as described next. The core checks again once a minute, so no restart is needed.
 
 ### Bringing an older local database up to date
 
@@ -166,7 +166,7 @@ cost to replace.
 
 | Technology | Used for | How far it scales | Cost to replace |
 | --- | --- | --- | --- |
-| HikariCP 7 | The core's connection pools: one for each tenant database and one for the catalogue. It came with Spring Boot already; since step 5 of P1-01 the core names it | One pool, with one small housekeeping thread, for each database, and no connection while idle. Hundreds of databases for each core instance by estimate; to be measured (P1-28) | Low: it is named in one file (`TenantDatabases.kt`). Any JDBC connection pool can take its place |
+| HikariCP 7 | The core's connection pools: one for each tenant database and one for the catalogue. It came with Spring Boot already; since step 5 of P1-01 the core names it | One pool, with one small housekeeping thread, for each database, and no connection while idle. Hundreds of databases for each core instance by estimate; to be measured (P1-28) | Low: it is named only in the routing package (`sa.nitasi.core.tenancy.routing`). Any JDBC connection pool can take its place |
 | Tailwind CSS 4 | Styling the web app | Works at build time only. The CSS sent to a browser grows with the number of different classes used, not with the number of screens, so it stays small | High, and growing: the classes are written throughout the components, so leaving it means restyling every screen. Weeks today, months once many screens exist |
 | eslint-plugin-better-tailwindcss | Refuses unknown classes and left or right classes | Runs in lint only | Low: remove it and replace its rules with a test that searches the source |
 | Kotlin by JetBrains for VS Code (alpha) | Completion, errors and navigation for Kotlin | One developer's machine; memory grows with the size of the code. Alpha software, partly closed source, free under a JetBrains licence | None for the product: it is an editor extension. IntelliJ IDEA is the alternative |

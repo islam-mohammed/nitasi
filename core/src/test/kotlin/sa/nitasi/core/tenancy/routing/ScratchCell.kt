@@ -59,7 +59,10 @@ internal class ScratchCell(name: String) {
 
     fun remove() = all.forEach { it.remove() }
 
-    private fun register(database: ScratchTenantDatabase, kind: String): UUID = catalogue.asOwner {
+    private fun register(database: ScratchTenantDatabase, kind: String): UUID = registerAt(host, port, database, kind)
+
+    /** Lists [database] in the catalogue at another address, such as a proxy in front of it. */
+    fun registerAt(host: String, port: Int, database: ScratchTenantDatabase, kind: String): UUID = catalogue.asOwner {
         it.queryForObject(
             "insert into tenant_database (kind, host, port, database_name, credential_name, owner_credential_name) " +
                 "values (?, ?, ?, ?, ?, ?) returning id",
@@ -67,6 +70,18 @@ internal class ScratchCell(name: String) {
             kind, host, port, database.database, credentialName(database), "scratch/owner/${database.database}",
         )!!
     }
+
+    /** Takes a database that a test listed, and its tenants, out of the catalogue again. */
+    fun forget(databaseId: UUID) {
+        catalogue.asOwner {
+            it.update("delete from tenant where database_id = ?", databaseId)
+            it.update("delete from tenant_database where id = ?", databaseId)
+        }
+    }
+
+    /** The server that holds the scratch databases. */
+    val serverHost: String get() = host
+    val serverPort: Int get() = port
 
     /**
      * Adds a synthetic tenant to the catalogue, and to its database unless [inItsDatabase] is
@@ -110,7 +125,10 @@ internal class ScratchCell(name: String) {
         logins: CoreLogins = this.logins,
         expectedVersion: MigrationVersion = SchemaVersion.expected(),
         waitForConnection: Duration = Duration.ofSeconds(10),
-    ) = Routing(this, PoolSettings(maximumSize = maximumSize, connectionTimeout = waitForConnection, sslMode = "disable"), logins, expectedVersion)
+        checkTimeout: Duration = Duration.ofSeconds(30),
+    ) = Routing(
+        this, PoolSettings(maximumSize = maximumSize, connectionTimeout = waitForConnection, sslMode = "disable"), logins, expectedVersion, checkTimeout,
+    )
 
     /** The parts of the routing, wired as `RoutingConfiguration` wires them, without the background work. */
     class Routing(
@@ -118,12 +136,13 @@ internal class ScratchCell(name: String) {
         val settings: PoolSettings,
         logins: CoreLogins,
         expectedVersion: MigrationVersion,
+        checkTimeout: Duration,
     ) : AutoCloseable {
 
         private val cataloguePool: HikariDataSource =
             Pools.open("scratch-catalogue", cell.catalogue.jdbcUrl, cell.catalogue.coreCredential, settings, maximumSize = 2)
         val catalogue = Catalogue(cataloguePool)
-        val databases = TenantDatabases(catalogue, logins, settings, expectedVersion)
+        val databases = TenantDatabases(catalogue, logins, settings, expectedVersion, checkTimeout = checkTimeout)
         val dataSource = TenantRoutingDataSource(databases::connectionFor)
         val health = TenancyHealthIndicator(catalogue, databases)
 

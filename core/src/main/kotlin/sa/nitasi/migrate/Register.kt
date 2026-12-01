@@ -1,5 +1,6 @@
 package sa.nitasi.migrate
 
+import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.SingleConnectionDataSource
@@ -62,6 +63,19 @@ object Register {
         } finally {
             source.destroy()
         }
+    }
+}
+
+/**
+ * Settings read as they are written. Spring's own lookup works out `${...}` inside a value, so a
+ * password that happened to hold one would be changed without a word, or quoted in full in the
+ * error that says it cannot be worked out. Every secret is read through here.
+ */
+object RawSettings {
+
+    /** The value of [name] from the first place that holds it, in Spring's own order, untouched. */
+    fun of(environment: ConfigurableEnvironment): (String) -> String? = { name ->
+        environment.propertySources.firstNotNullOfOrNull { source -> source.getProperty(name)?.toString() }
     }
 }
 

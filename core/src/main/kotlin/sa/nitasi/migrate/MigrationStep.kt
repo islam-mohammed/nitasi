@@ -29,7 +29,7 @@ fun runMigrationStep(args: Array<String>) {
         setBannerMode(Banner.Mode.OFF)
     }
     application.run(*args).use { context ->
-        val lookup = { name: String -> context.environment.getProperty(name) }
+        val lookup = RawSettings.of(context.environment)
         migrateEverything(MigrationSettings.from(lookup), EnvironmentCredentials(lookup))
     }
 }

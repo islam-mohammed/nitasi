@@ -172,7 +172,7 @@ jobs:
             -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER=nitasi_core_dedicated_01 \
             -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD="$PASSWORD" \
             -e NITASI_DB_SSL_MODE=disable nitasi/core:amd64
-          # Ready means that the core has read the catalogue.
+          # Ready means that the core has read the catalogue and can serve at least one database.
           if ! timeout 120 sh -c 'until curl -fsS http://localhost:8080/actuator/health/readiness | grep -q UP; do sleep 2; done'; then
             docker logs app
             exit 1

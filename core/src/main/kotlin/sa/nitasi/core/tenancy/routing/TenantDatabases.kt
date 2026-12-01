@@ -14,6 +14,7 @@ import sa.nitasi.core.tenancy.TenantNotServed.Reason
 import sa.nitasi.migrate.Credential
 import sa.nitasi.migrate.SchemaVersion
 import java.sql.Connection
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Clock
 import java.time.Duration
@@ -113,9 +114,14 @@ internal object Pools {
  *   are unaffected. That connection reads PostgreSQL's own tables and the migration history, and
  *   no tenant table.
  * - **Cleared before use.** Every connection is cleared with `discard all` before it is handed
- *   out, so nothing that an earlier tenant's work left on it is there: no cursor held open, no
- *   setting made for the session, no prepared statement, no lock. A connection that cannot be
- *   cleared is closed and never used again.
+ *   out, so nothing that an earlier tenant's work left in the database session is there: no
+ *   cursor held open, no setting made for the session, no prepared statement, no lock. What the
+ *   standard interface lets code set in the driver itself (whether cursors outlive a commit, the
+ *   type map) is put back as well. A connection that cannot be cleared is closed and never used
+ *   again; the work is then given one other connection, and refused if that fails too.
+ * - **Never held for ever by the routing itself.** The clearing gives up after the time that
+ *   work may wait for a connection, and the check after [checkTimeout], so a server that stops
+ *   answering costs a refusal, not a request that hangs.
  *
  * A database that is not served is checked again by [checkDatabases], which the core runs in
  * the background about once a minute; work that arrives in between is refused at once.
@@ -126,6 +132,8 @@ internal class TenantDatabases(
     private val settings: PoolSettings,
     private val expectedVersion: MigrationVersion = SchemaVersion.expected(),
     private val clock: Clock = Clock.systemUTC(),
+    /** How long the check of one database may wait for the server to answer. */
+    private val checkTimeout: Duration = Duration.ofSeconds(30),
 ) : AutoCloseable {
 
     private val log = LoggerFactory.getLogger(TenantDatabases::class.java)
@@ -133,6 +141,14 @@ internal class TenantDatabases(
 
     @Volatile
     private var closed = false
+
+    /**
+     * Whether any database has passed its check since this core started. A core for which none
+     * ever has can serve nobody: it holds the wrong logins, or is ahead of every database.
+     */
+    @Volatile
+    var hasServed = false
+        private set
 
     /**
      * A cleared connection to the database that holds [tenant]'s data. It sets the tenant at the
@@ -148,20 +164,37 @@ internal class TenantDatabases(
         }
         val database = snapshot.databases.getValue(listed.databaseId)
         val pool = entryFor(database).pool()
-        val connection = try {
-            pool.connection
-        } catch (e: SQLException) {
-            throw TenantNotServed(Reason.DATABASE_UNREACHABLE, "No connection to $database: ${brief(e)}", e)
+        var notCleared: SQLException? = null
+        // A connection that cannot be cleared is usually one that the server has just dropped, or
+        // that earlier work left in a state the pool could not see. The second try gets another.
+        repeat(2) {
+            val connection = try {
+                pool.connection
+            } catch (e: SQLException) {
+                throw TenantNotServed(Reason.DATABASE_UNREACHABLE, "No connection to $database: ${brief(e)}", e)
+            }
+            try {
+                clear(connection)
+                return RoutedConnection(connection, tenant)
+            } catch (e: SQLException) {
+                // Not cleared, so not safe for anyone: close it for good.
+                pool.evictConnection(connection)
+                runCatching { connection.close() }
+                notCleared = e
+            }
         }
-        try {
-            connection.createStatement().use { it.execute("discard all") }
-        } catch (e: SQLException) {
-            // Not cleared, so not safe for anyone: close it for good.
-            pool.evictConnection(connection)
-            runCatching { connection.close() }
-            throw TenantNotServed(Reason.DATABASE_UNREACHABLE, "A connection to $database could not be cleared: ${brief(e)}", e)
-        }
-        return RoutedConnection(connection, tenant)
+        throw TenantNotServed(Reason.DATABASE_UNREACHABLE, "No connection to $database could be cleared: ${brief(notCleared!!)}", notCleared)
+    }
+
+    /** Puts a connection back to what it was when it connected. Gives up if the server does not answer. */
+    private fun clear(connection: Connection) {
+        val usual = connection.networkTimeout
+        connection.setNetworkTimeout(SAME_THREAD, settings.connectionTimeout.toMillis().toInt())
+        connection.createStatement().use { it.execute("discard all") }
+        // What `discard all` cannot reach, because the driver keeps it and not the server.
+        connection.holdability = ResultSet.CLOSE_CURSORS_AT_COMMIT
+        connection.typeMap = HashMap()
+        connection.setNetworkTimeout(SAME_THREAD, usual)
     }
 
     /**
@@ -283,10 +316,15 @@ internal class TenantDatabases(
             }
             state = after
             when (after) {
-                is State.Serving -> log.info("{} passed its check and is served", database)
+                is State.Serving -> {
+                    hasServed = true
+                    log.info("{} passed its check and is served", database)
+                }
                 is State.NotServed -> {
-                    // Said once when it starts, and not again each minute while it lasts.
-                    val known = before is State.NotServed && before.reason == after.reason && before.problems == after.problems
+                    // Said once when it starts, and not again each minute while it lasts. Numbers
+                    // are left out of the comparison: a driver's message counts milliseconds.
+                    val known = before is State.NotServed && before.reason == after.reason &&
+                        before.problems.map(::withoutNumbers) == after.problems.map(::withoutNumbers)
                     if (!known) {
                         log.error(
                             "{} is not served ({}). Its tenants are refused; the others are unaffected. It is checked again about once a minute.\n{}",
@@ -301,7 +339,7 @@ internal class TenantDatabases(
         /** Rule R6: the core's own login in this database, and the database's version. */
         private fun inspect(connection: Connection): List<String> {
             // A server that stops answering must not hold the check for ever.
-            connection.setNetworkTimeout(SAME_THREAD, CHECK_TIMEOUT.toMillis().toInt())
+            connection.setNetworkTimeout(SAME_THREAD, checkTimeout.toMillis().toInt())
             val jdbc = JdbcTemplate(SingleConnectionDataSource(connection, true))
             val role = DatabaseRoleCheck.findProblems(jdbc)
             val version = try {
@@ -314,7 +352,9 @@ internal class TenantDatabases(
     }
 
     private companion object {
-        val CHECK_TIMEOUT: Duration = Duration.ofSeconds(30)
         val SAME_THREAD = Executor { it.run() }
+        val NUMBERS = Regex("\\d+")
+
+        fun withoutNumbers(text: String) = text.replace(NUMBERS, "#")
     }
 }

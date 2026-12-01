@@ -51,7 +51,7 @@ internal class RoutingInTheApplicationIT(
             cell.create()
             registry.add("nitasi.tenancy.catalogue-url") { cell.catalogue.jdbcUrl }
             registry.add("nitasi.tenancy.catalogue-username") { cell.catalogue.coreCredential.user }
-            registry.add("nitasi.tenancy.catalogue-password") { cell.catalogue.coreCredential.password }
+            registry.add(RoutingConfiguration.CATALOGUE_PASSWORD) { cell.catalogue.coreCredential.password }
             // The core's logins to the two databases, under the names that the scratch catalogue gives.
             listOf(cell.shared, cell.dedicated).forEach { database ->
                 val base = EnvironmentCredentials.variableBase(cell.credentialName(database))
@@ -143,11 +143,15 @@ internal class RoutingInTheApplicationIT(
     }
 
     @Test
-    fun `is ready`() {
-        val readiness = HttpClient.newHttpClient().send(
+    fun `is ready once a database has passed its check`() {
+        fun readiness() = HttpClient.newHttpClient().send(
             HttpRequest.newBuilder(URI("http://localhost:$port/actuator/health/readiness")).build(),
             java.net.http.HttpResponse.BodyHandlers.ofString(),
-        )
-        assertThat(readiness.statusCode()).isEqualTo(200)
+        ).statusCode()
+
+        // The core checks its databases in the background as soon as it starts.
+        repeat(100) { if (readiness() != 200) Thread.sleep(100) }
+        assertThat(readiness()).isEqualTo(200)
+        assertThat(routing.databases.hasServed).isTrue()
     }
 }

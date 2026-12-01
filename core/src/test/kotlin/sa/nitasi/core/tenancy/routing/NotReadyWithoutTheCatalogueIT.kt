@@ -27,7 +27,7 @@ import java.util.UUID
 @Tag("integration")
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["nitasi.tenancy.catalogue-password=not-the-password", "nitasi.tenancy.connection-timeout=2s"],
+    properties = ["NITASI_CATALOGUE_DB_PASSWORD=not-the-password", "nitasi.tenancy.connection-timeout=2s"],
 )
 internal class NotReadyWithoutTheCatalogueIT(
     @Autowired private val jdbc: JdbcTemplate,

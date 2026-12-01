@@ -2,6 +2,7 @@ package sa.nitasi.core.tenancy.routing
 
 import com.zaxxer.hikari.HikariDataSource
 import org.slf4j.LoggerFactory
+import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowCallbackHandler
@@ -79,7 +80,14 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
     @Synchronized
     fun refresh(): Boolean =
         try {
-            snapshot = read()
+            val reading = read()
+            // The migration step refuses a catalogue that lists no database, and for the same
+            // reason: one that listed some a minute ago and lists none now is far more likely the
+            // wrong catalogue, or one restored empty, than a cell that lost every customer.
+            check(reading.databases.isNotEmpty() || snapshot?.databases.isNullOrEmpty()) {
+                "The catalogue now lists no database at all. That reading is not used; the last one stays"
+            }
+            snapshot = reading
             if (failure != null) log.info("The catalogue is read again")
             failure = null
             true
@@ -142,14 +150,19 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
     )!!
 }
 
-/** A failure in one line, for a log and for the health details. A driver's message holds no password. */
+/**
+ * A failure in one line, for a log and for the health details. A driver's message holds no
+ * password, and the core's logins are read as they are written, without Spring's placeholders,
+ * so no message quotes one (see `RawSettings`).
+ */
 internal fun brief(failure: Throwable): String {
     val root = generateSequence(failure) { it.cause }.last()
     val own = failure.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
     val deepest = root.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
     return when {
         root === failure || deepest.isEmpty() || deepest in own -> own.ifEmpty { failure.javaClass.simpleName }
-        own.isEmpty() -> deepest
+        // Spring's own message is the SQL that failed, cut at its first line. The cause says why.
+        own.isEmpty() || failure is DataAccessException -> deepest
         else -> "$own: $deepest"
     }
 }

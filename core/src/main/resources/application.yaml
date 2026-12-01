@@ -9,11 +9,12 @@ nitasi:
   tenancy:
     # The catalogue lists the tenants and the database that holds each one's data
     # (docs/tenancy.md). The core logs in to it as its own login there, which can only read it.
-    # These three always come from the environment. There are no defaults, so a deployment with a
+    # These always come from the environment. There are no defaults, so a deployment with a
     # missing setting fails at start instead of connecting somewhere wrong.
     catalogue-url: ${NITASI_CATALOGUE_DB_URL}
     catalogue-username: ${NITASI_CATALOGUE_DB_USER}
-    catalogue-password: ${NITASI_CATALOGUE_DB_PASSWORD}
+    # The password is NITASI_CATALOGUE_DB_PASSWORD. The core reads it, like every secret, as it
+    # is written and not through a placeholder here, which would rewrite a password that held "${".
     # PostgreSQL's sslmode for every database connection. Only a developer machine and the
     # pipeline, whose databases are throwaway, say "disable".
     database-ssl-mode: ${NITASI_DB_SSL_MODE:verify-full}
@@ -35,7 +36,8 @@ management:
       probes:
         enabled: true
       group:
-        # Ready means: started, and the catalogue has been read, so the core knows its tenants.
+        # Ready means: started, the catalogue has been read, so the core knows its tenants, and
+        # one database has passed the core's check, so the core can serve somebody.
         # Liveness leaves the catalogue out on purpose: a catalogue that is down must not make
         # the platform restart cores that still serve the tenants they know.
         readiness:

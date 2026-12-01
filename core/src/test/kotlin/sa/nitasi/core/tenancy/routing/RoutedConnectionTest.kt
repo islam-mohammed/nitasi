@@ -17,8 +17,14 @@ import java.sql.PreparedStatement
 import java.sql.SQLFeatureNotSupportedException
 import java.sql.Savepoint
 import java.sql.Statement
+import org.slf4j.LoggerFactory
+import org.springframework.core.env.MapPropertySource
+import org.springframework.core.env.StandardEnvironment
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The connection that the routing hands out, and the `DataSource` in front of it
@@ -213,6 +219,43 @@ class RoutedConnectionTest {
         assertThat(standIn.calls).containsExactly("commit", "rollback", "setAutoCommit(true)", "close")
     }
 
+    @Test
+    fun `the driver's own connection is not handed out`() {
+        val standIn = StandIn().apply { autoCommit = false }
+        val routed = RoutedConnection(standIn.connection, tenant)
+
+        TenantBinder.bind(tenant) {
+            assertThatThrownBy { routed.unwrap(Connection::class.java) }.isInstanceOf(SQLFeatureNotSupportedException::class.java)
+            assertThat(routed.isWrapperFor(Connection::class.java)).isFalse()
+        }
+        assertThat(standIn.calls).describedAs("the connection behind was not even asked").isEmpty()
+    }
+
+    // The background work
+
+    @Test
+    fun `a task that fails keeps its place in the schedule`() {
+        val log = LoggerFactory.getLogger(RoutedConnectionTest::class.java)
+        // An Error, not only an exception: nothing may end the schedule.
+        keepingTheSchedule("failing on purpose in a test", log) { throw AssertionError("planted") }.run()
+
+        // And what that is for: Java drops a scheduled task the first time it throws.
+        val turns = AtomicInteger()
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        try {
+            val task = keepingTheSchedule("failing on purpose in a test", log) {
+                turns.incrementAndGet()
+                throw IllegalStateException("planted")
+            }
+            scheduler.scheduleWithFixedDelay(task, 0, 10, TimeUnit.MILLISECONDS)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (turns.get() < 3 && System.nanoTime() < deadline) Thread.sleep(10)
+        } finally {
+            scheduler.shutdownNow()
+        }
+        assertThat(turns.get()).describedAs("turns taken although every one failed").isGreaterThanOrEqualTo(3)
+    }
+
     // The DataSource
 
     @Test
@@ -252,8 +295,36 @@ class RoutedConnectionTest {
     }
 
     @Test
+    fun `the core reads its secrets as they are written`() {
+        // A password that happens to hold what Spring takes for a placeholder.
+        val awkward = "ab\${NITASI_KNOWN}cd\${NITASI_UNKNOWN}ef"
+        val environment = StandardEnvironment()
+        environment.propertySources.addFirst(
+            MapPropertySource(
+                "test",
+                mapOf(
+                    "NITASI_KNOWN" to "replaced",
+                    RoutingConfiguration.CATALOGUE_PASSWORD to awkward,
+                    "NITASI_CREDENTIAL_LOCAL_CORE_SYNTHETIC_USER" to "nitasi_core_synthetic",
+                    "NITASI_CREDENTIAL_LOCAL_CORE_SYNTHETIC_PASSWORD" to awkward,
+                ),
+            ),
+        )
+
+        assertThat(RoutingConfiguration.cataloguePassword(environment)).isEqualTo(awkward)
+        assertThat(RoutingConfiguration().coreLogins(environment).login("local/core/synthetic").password).isEqualTo(awkward)
+
+        // A login that the core was not given is named by its variable, and nothing else.
+        assertThatThrownBy { RoutingConfiguration().coreLogins(environment).login("local/core/missing") }
+            .hasMessageContaining("NITASI_CREDENTIAL_LOCAL_CORE_MISSING_USER is not set")
+        environment.propertySources.remove("test")
+        assertThatThrownBy { RoutingConfiguration.cataloguePassword(environment) }
+            .hasMessage("NITASI_CATALOGUE_DB_PASSWORD is not set")
+    }
+
+    @Test
     fun `the catalogue's address carries no settings`() {
-        fun settings(url: String) = TenancySettings(url, "nitasi_core_catalogue", "not-a-real-password")
+        fun settings(url: String) = TenancySettings(url, "nitasi_core_catalogue")
 
         assertThat(settings("jdbc:postgresql://db.example.sa:5432/nitasi_catalogue").catalogueRefresh).isEqualTo(Duration.ofMinutes(1))
         listOf(
@@ -264,6 +335,5 @@ class RoutedConnectionTest {
         ).forEach {
             assertThatThrownBy { settings(it) }.describedAs(it).isInstanceOf(IllegalArgumentException::class.java)
         }
-        assertThat(settings("jdbc:postgresql://db.example.sa/nitasi_catalogue").toString()).doesNotContain("not-a-real-password")
     }
 }

@@ -129,7 +129,17 @@ internal class RoutingIT {
                 connection.autoCommit = false
                 assertThat(connection.tenants()).containsExactly(clinicA.value)
                 connection.commit()
-                // PostgreSQL forgot the tenant with the transaction. The next statement sets it again.
+                // PostgreSQL forgot the tenant with the transaction (rule R7). Asked past the
+                // routing, which would set it again, the connection carries none.
+                val carried = connection.metaData.connection.createStatement().use { statement ->
+                    statement.executeQuery("select coalesce(current_setting('nitasi.tenant_id', true), '')").use {
+                        it.next()
+                        it.getString(1)
+                    }
+                }
+                assertThat(carried).describedAs("the tenant after the transaction ended").isEmpty()
+                connection.rollback()
+                // The next statement through the routing sets it again.
                 assertThat(connection.tenants()).containsExactly(clinicA.value)
                 val savepoint = connection.setSavepoint()
                 connection.createStatement().use { it.execute("select set_config('nitasi.tenant_id', '', true)") }

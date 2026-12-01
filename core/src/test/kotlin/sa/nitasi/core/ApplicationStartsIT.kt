@@ -54,6 +54,8 @@ internal class ApplicationStartsIT(
         assertThat(routing.catalogue.snapshot!!.databases.values.map { it.name })
             .contains("nitasi_shared_01", "nitasi_dedicated_01")
 
+        // Ready once one database has passed its check, which the core runs as soon as it starts.
+        repeat(100) { if (get("/actuator/health/readiness").statusCode() != 200) Thread.sleep(100) }
         assertThat(get("/actuator/health/readiness").statusCode()).isEqualTo(200)
         assertThat(get("/actuator/health/liveness").statusCode()).isEqualTo(200)
         assertThat(get("/actuator/health").body()).contains("\"UP\"")

@@ -6,9 +6,11 @@ nitasi:
   tenancy:
     catalogue-url: jdbc:postgresql://${NITASI_DB_HOST:localhost}:5432/nitasi_catalogue
     catalogue-username: nitasi_core_catalogue
-    catalogue-password: nitasi-local-only
     database-ssl-mode: disable
 
+# Secrets are read under the names of their environment variables. All of these protect a
+# throwaway database only.
+NITASI_CATALOGUE_DB_PASSWORD: nitasi-local-only
 # The core's own logins to the two local databases, under the names that
 # `registerDevelopmentDatabases` gives them in the catalogue (local/core/<database>).
 NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER: nitasi_core_shared_01

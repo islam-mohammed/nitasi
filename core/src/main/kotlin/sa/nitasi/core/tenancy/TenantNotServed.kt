@@ -26,7 +26,10 @@ class TenantNotServed(val reason: Reason, message: String, cause: Throwable? = n
         /** The tenant's database breaks the rules for the core's login, or is behind this build (rule R6). */
         DATABASE_REFUSED,
 
-        /** The tenant's database cannot be reached, or the core cannot log in to it. */
+        /**
+         * The tenant's database cannot be reached, the core cannot log in to it, or every
+         * connection that this core may open to it is in use and none came free in time.
+         */
         DATABASE_UNREACHABLE,
     }
 }

@@ -42,15 +42,21 @@ internal class TenantRoutingDataSource(private val connectionFor: (TenantId) -> 
  *   the one this connection was taken for. A connection kept beyond its work, used under another
  *   tenant's work or handed to another thread is refused.
  *
- * A statement made in one transaction and used again after it ended, or code that reaches the
- * driver's own connection through `unwrap` or the metadata, passes by this class. PostgreSQL then
- * sees no tenant, or this connection's own, and row-level security answers accordingly.
+ * - **The driver's own connection is not handed out.** `unwrap` is refused. The pool does not
+ *   follow the driver's connection, so one that code kept would go on working after this
+ *   connection went back to the pool, for whichever tenant uses it next.
  *
- * What this class does not follow: a statement or an open result, once made, is checked no
- * more. If code keeps one where another tenant's work can reach it while this connection's
- * transaction is still open, it still answers for this connection's tenant (docs/tenancy.md,
- * known limit 11). That takes code that manages a connection by hand, which the project's rules
- * forbid; Spring closes every statement with its transaction.
+ * What this class does not follow (docs/tenancy.md, known limit 11):
+ *
+ * - A statement or an open result, once made, is checked no more. If code keeps one where another
+ *   tenant's work can reach it while this connection's transaction is still open, it still
+ *   answers for this connection's tenant.
+ * - The driver's connection can still be reached in two steps, through a statement or the
+ *   metadata. While this connection is out, that finds no tenant set or this connection's own.
+ *   Kept beyond that, it finds whichever tenant uses the connection next.
+ *
+ * Both take code that manages a connection by hand. A build rule (`DatabaseAccessRuleTest`)
+ * refuses the calls that do so in the core's own code.
  */
 internal class RoutedConnection(private val connection: Connection, val tenant: TenantId) : Connection by connection {
 
@@ -126,6 +132,13 @@ internal class RoutedConnection(private val connection: Connection, val tenant: 
     override fun setSavepoint(): Savepoint = forTenant { connection.setSavepoint() }
 
     override fun setSavepoint(name: String?): Savepoint = forTenant { connection.setSavepoint(name) }
+
+    // The driver's own connection is not handed out (see above).
+
+    override fun <T : Any?> unwrap(iface: Class<T>?): T =
+        throw SQLFeatureNotSupportedException("The routing does not hand out the driver's own connection (docs/tenancy.md)")
+
+    override fun isWrapperFor(iface: Class<*>?): Boolean = false
 
     override fun toString() = "RoutedConnection(tenant=$tenant)"
 }
