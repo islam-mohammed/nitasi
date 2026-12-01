@@ -55,7 +55,11 @@ class RegisterTest {
 
     @Test
     fun `a secret is read as it is written, even where Spring would rewrite it`() {
-        val environment = StandardEnvironment()
+        // Only what the test puts in it, not this machine's own settings.
+        val environment = StandardEnvironment().apply {
+            propertySources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)
+            propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME)
+        }
         environment.propertySources.addFirst(
             MapPropertySource(
                 "test",

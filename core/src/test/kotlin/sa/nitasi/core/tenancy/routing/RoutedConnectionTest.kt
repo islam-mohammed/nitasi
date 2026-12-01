@@ -298,7 +298,12 @@ class RoutedConnectionTest {
     fun `the core reads its secrets as they are written`() {
         // A password that happens to hold what Spring takes for a placeholder.
         val awkward = "ab\${NITASI_KNOWN}cd\${NITASI_UNKNOWN}ef"
-        val environment = StandardEnvironment()
+        // Only what the test puts in it. This machine's own settings stay out: the pipeline sets
+        // the catalogue's password for the whole job, and the test must not read it.
+        val environment = StandardEnvironment().apply {
+            propertySources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)
+            propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME)
+        }
         environment.propertySources.addFirst(
             MapPropertySource(
                 "test",
