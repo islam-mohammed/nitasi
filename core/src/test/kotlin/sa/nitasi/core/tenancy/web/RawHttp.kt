@@ -27,6 +27,19 @@ internal object RawHttp {
         return send(port, lines.joinToString("\r\n", postfix = "\r\n\r\n"))
     }
 
+    /** A request with a body, such as a POST, sent as plain text. */
+    fun request(port: Int, method: String, host: String?, path: String, body: String, vararg headerLines: String): Response {
+        val lines = buildList {
+            add("$method $path HTTP/1.1")
+            if (host != null) add("Host: $host")
+            addAll(headerLines)
+            add("Content-Type: text/plain; charset=utf-8")
+            add("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}")
+            add("Connection: close")
+        }
+        return send(port, lines.joinToString("\r\n", postfix = "\r\n\r\n") + body)
+    }
+
     fun send(port: Int, request: String): Response =
         Socket("localhost", port).use { socket ->
             socket.soTimeout = 30_000

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.JdbcTemplate
+import sa.nitasi.core.TestDatabases.use
 import java.util.UUID
 
 /**
@@ -233,8 +234,203 @@ class TablePatternIT {
         }
     }
 
+    // ---- The rest of "What holds" (docs/tenancy.md, "Tried on PostgreSQL 18.7"), added by step 9 of P1-01 ----
+
+    @Test
+    fun `the core cannot drop the policy, switch row-level security off, lift the force or empty a table`() {
+        scratch.asCore { core ->
+            listOf(
+                "drop policy tenant_isolation on clinic_note",
+                "alter table clinic_note disable row level security",
+                "alter table clinic_note no force row level security",
+                "alter policy tenant_isolation on clinic_note using (true)",
+                "create policy another on clinic_note using (true)",
+                "truncate clinic_note",
+                "create table not_allowed (id int)",
+                "create temporary table not_allowed (id int)",
+            ).forEach { statement ->
+                assertThatThrownBy { core.asTenant(clinicA) { it.execute(statement) } }
+                    .describedAs(statement)
+                    .rootCause()
+                    .hasMessageMatching("(?s).*(permission denied|must be owner).*")
+            }
+        }
+    }
+
+    @Test
+    fun `asked to leave row-level security out, as a dump asks, PostgreSQL refuses the owner and the core instead of showing every tenant`() {
+        val asEither = listOf<(work: (JdbcTemplate) -> Unit) -> Unit>({ scratch.asOwner(it) }, { scratch.asCore(it) })
+        asEither.forEach { asRole ->
+            // With a tenant set, inside a transaction.
+            refused("row-level security policy") {
+                asRole { role ->
+                    role.asTenant(clinicA) {
+                        it.execute("set local row_security = off")
+                        it.queryForObject("select count(*) from outbox_event", Long::class.java)!!
+                    }
+                }
+            }
+            // With none, for the whole session, which is how pg_dump connects.
+            refused("row-level security policy") {
+                asRole { role ->
+                    role.execute("set row_security = off")
+                    role.queryForObject("select count(*) from outbox_event", Long::class.java)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a partition is reached through its parent only, and each tenant finds its own rows there`() {
+        scratch.asOwner { owner ->
+            owner.execute(
+                """
+                create table clinic_log (
+                    tenant_id uuid not null references tenant (id),
+                    id        uuid not null default uuidv7(),
+                    at        date not null,
+                    primary key (tenant_id, id, at)
+                ) partition by range (at)
+                """.trimIndent(),
+            )
+            owner.execute("create table clinic_log_2026 partition of clinic_log for values from ('2026-01-01') to ('2027-01-01')")
+            // Each carries the pattern itself; only the parent is granted (rule T8).
+            listOf("clinic_log", "clinic_log_2026").forEach { table ->
+                owner.execute("alter table $table enable row level security")
+                owner.execute("alter table $table force row level security")
+                owner.execute(
+                    "create policy tenant_isolation on $table using (tenant_id = current_setting('nitasi.tenant_id')::uuid) " +
+                        "with check (tenant_id = current_setting('nitasi.tenant_id')::uuid)",
+                )
+            }
+            owner.execute("grant select, insert on clinic_log to nitasi_core")
+        }
+        try {
+            scratch.asCore { core ->
+                listOf(clinicA, clinicB).forEach { clinic ->
+                    core.asTenant(clinic) { it.update("insert into clinic_log (tenant_id, at) values (?, date '2026-06-01')", clinic) }
+                }
+                core.asTenant(clinicA) {
+                    assertThat(it.queryForList("select tenant_id from clinic_log", UUID::class.java)).containsExactly(clinicA)
+                }
+                // Read directly, the partition is refused. With a tenant set, the missing right is what
+                // refuses it. With none, PostgreSQL meets the missing tenant first, while it plans.
+                refused("permission denied for table clinic_log_2026") {
+                    core.asTenant(clinicA) { it.queryForList("select tenant_id from clinic_log_2026", UUID::class.java) }
+                }
+                assertThatThrownBy { core.queryForList("select tenant_id from clinic_log_2026", UUID::class.java) }
+                    .rootCause().hasMessageMatching("(?s).*(permission denied for table clinic_log_2026|$NO_TENANT).*")
+            }
+        } finally {
+            scratch.asOwner { it.execute("drop table clinic_log") }
+        }
+    }
+
+    /**
+     * The route for a role with one job that must read every tenant, such as a relay that
+     * publishes events (rule T7, known limit 5): a second policy that names that role alone.
+     */
+    @Test
+    fun `a second policy that names one other role lets that role read every tenant, and the core still its own only`() {
+        val relay = "nitasi_pattern_relay"
+        val password = UUID.randomUUID().toString()
+        TestDatabases.admin().use { admin ->
+            admin.execute("drop role if exists $relay")
+            admin.execute("create role $relay login password '$password'")
+            admin.execute("grant connect on database ${scratch.database} to $relay")
+        }
+        scratch.asOwner { owner ->
+            owner.execute("create table relayed_note (tenant_id uuid not null references tenant (id), id uuid not null default uuidv7(), primary key (tenant_id, id))")
+            owner.execute("alter table relayed_note enable row level security")
+            owner.execute("alter table relayed_note force row level security")
+            owner.execute(
+                "create policy tenant_isolation on relayed_note using (tenant_id = current_setting('nitasi.tenant_id')::uuid) " +
+                    "with check (tenant_id = current_setting('nitasi.tenant_id')::uuid)",
+            )
+            owner.execute("grant select, insert on relayed_note to nitasi_core")
+            owner.execute("create policy relay_reads on relayed_note for select to $relay using (true)")
+            owner.execute("grant select on relayed_note to $relay")
+        }
+        try {
+            scratch.asCore { core ->
+                listOf(clinicA, clinicB).forEach { clinic ->
+                    core.asTenant(clinic) { it.update("insert into relayed_note (tenant_id) values (?)", clinic) }
+                }
+                core.asTenant(clinicA) {
+                    assertThat(it.queryForList("select tenant_id from relayed_note", UUID::class.java)).containsExactly(clinicA)
+                }
+                refusedForWantOfATenant { core.queryForList("select tenant_id from relayed_note", UUID::class.java) }
+            }
+            val readByTheRelay = TestDatabases.connect(scratch.jdbcUrl, relay, password).use {
+                it.queryForList("select tenant_id from relayed_note", UUID::class.java)
+            }
+            assertThat(readByTheRelay).containsExactlyInAnyOrder(clinicA, clinicB)
+        } finally {
+            scratch.asOwner { it.execute("drop table relayed_note") }
+            TestDatabases.admin().use { admin ->
+                admin.execute("revoke connect on database ${scratch.database} from $relay")
+                admin.execute("drop role $relay")
+            }
+        }
+    }
+
+    /**
+     * What module code has to live with (docs/tenancy.md): under the policy PostgreSQL uses an
+     * index only for comparisons it trusts not to leak. The plans are asked for with whole-table
+     * scans switched off, so they show what the planner can do, not what it finds cheapest today.
+     */
+    @Test
+    fun `a lookup by its key uses the index that starts with the tenant, and a pattern or full-text match cannot use its index under the policy`() {
+        val isThisTenant = "tenant_id = current_setting('nitasi.tenant_id')::uuid"
+        scratch.asOwner { owner ->
+            owner.execute("create table searched (tenant_id uuid not null references tenant (id), id uuid not null default uuidv7(), body text not null, primary key (tenant_id, id))")
+            owner.execute("alter table searched enable row level security")
+            owner.execute("alter table searched force row level security")
+            owner.execute("create policy tenant_isolation on searched using ($isThisTenant) with check ($isThisTenant)")
+            // The same table with no policy, to show what the policy costs.
+            owner.execute("create table unguarded (id uuid not null default uuidv7() primary key, body text not null)")
+            listOf("searched", "unguarded").forEach { table ->
+                owner.execute("create index ${table}_prefix on $table (body text_pattern_ops)")
+                owner.execute("create index ${table}_words on $table using gin (to_tsvector('simple', body))")
+                owner.execute("grant select on $table to nitasi_core")
+            }
+        }
+        val prefix = "body like 'synthetic%'"
+        val words = "to_tsvector('simple', body) @@ to_tsquery('simple', 'synthetic')"
+        try {
+            scratch.asCore { core ->
+                fun plan(query: String): String = core.asTenant(clinicA) {
+                    it.execute("set local enable_seqscan = off")
+                    it.queryForList("explain $query", String::class.java).joinToString("\n")
+                }
+
+                assertThat(plan("select body from searched where id = '$stranger'")).contains("searched_pkey").containsPattern("Index Cond: .*tenant_id = .*id = ")
+
+                assertThat(plan("select id from unguarded where $prefix")).contains("unguarded_prefix")
+                assertThat(plan("select id from unguarded where $words")).contains("unguarded_words")
+                // Under the policy the match runs row by row, after the tenant has narrowed the rows.
+                assertThat(plan("select id from searched where $prefix")).doesNotContain("searched_prefix").containsPattern("Filter: .*body")
+                assertThat(plan("select id from searched where $words")).doesNotContain("searched_words").containsPattern("Filter: .*to_tsvector")
+            }
+        } finally {
+            scratch.asOwner { it.execute("drop table searched, unguarded") }
+        }
+    }
+
     private fun refused(reason: String, work: () -> Unit) {
         assertThatThrownBy { work() }.rootCause().hasMessageContaining(reason)
+    }
+
+    /**
+     * With no tenant set a statement fails. PostgreSQL words it in two ways: on a new connection the
+     * setting does not exist, and after a transaction that had a tenant it is empty.
+     */
+    private fun refusedForWantOfATenant(work: () -> Unit) {
+        assertThatThrownBy { work() }.rootCause().hasMessageMatching("(?s).*($NO_TENANT).*")
+    }
+
+    private companion object {
+        const val NO_TENANT = "unrecognized configuration parameter \"nitasi.tenant_id\"|invalid input syntax for type uuid: \"\""
     }
 
     private fun JdbcTemplate.newId(): UUID = queryForObject("select uuidv7()", UUID::class.java)!!

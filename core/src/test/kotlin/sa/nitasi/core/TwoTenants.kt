@@ -1,0 +1,316 @@
+package sa.nitasi.core
+
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.extension.BeforeAllCallback
+import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.api.extension.ExtensionContext
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.util.TestPropertyValues
+import org.springframework.context.ApplicationContextInitializer
+import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.context.ContextConfiguration
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.transaction.support.TransactionTemplate
+import sa.nitasi.core.organisation.FacilityId
+import sa.nitasi.core.tenancy.NoTenantBound
+import sa.nitasi.core.tenancy.TenantBinder
+import sa.nitasi.core.tenancy.TenantId
+import sa.nitasi.core.tenancy.routing.RoutingConfiguration
+import sa.nitasi.core.tenancy.routing.ScratchCell
+import sa.nitasi.core.tenancy.web.ADDRESS_TEST_PROFILE
+import sa.nitasi.core.tenancy.web.RawHttp
+import sa.nitasi.core.tenancy.web.testSignIn
+import sa.nitasi.migrate.CredentialSource
+import sa.nitasi.migrate.EnvironmentCredentials
+import sa.nitasi.migrate.FirstFacility
+import sa.nitasi.migrate.MigrationSettings
+import sa.nitasi.migrate.NewTenant
+import sa.nitasi.migrate.TenantCreation
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+
+/*
+ * The two-tenant setup (docs/tenancy.md, "Tests that prove it"): what every module's database
+ * tests run over, so that each module is tested with more than one customer in the room.
+ *
+ * A module's test class carries [WithTwoTenants] and asks Spring for the [TwoTenantCell]:
+ *
+ *     @WithTwoTenants
+ *     internal class PatientsIT(@Autowired private val patients: Patients, @Autowired private val tenants: TwoTenantCell, ...) {
+ *         @Test
+ *         fun `a patient is seen by its own tenant only`() {
+ *             val patient = tenants.clinicA.bound { patients.register(...) }
+ *             tenants.assertSeenOnlyBy(tenants.clinicA) { patients.find(patient.id) != null }
+ *             tenants.clinicB.bound { patients.register(...) }
+ *             tenants.assertEachClinicReadsOnlyItsOwnRows("patient", jdbc, transactions)
+ *         }
+ *     }
+ */
+
+/**
+ * A throwaway cell with the tenants that the design's tests call for: two synthetic clinics in a
+ * shared database and a synthetic hospital in a dedicated one. The databases are built by the real
+ * migrations, and each tenant by the real command that creates a customer, so each has its web
+ * address and its first facility, as a customer in production has. Every name is made up.
+ */
+internal class TwoTenantCell(private val name: String) {
+
+    /** The catalogue and the databases underneath, for a test that plants a fault in them. */
+    val scratch = ScratchCell(name)
+
+    private val extraDatabases = CopyOnWriteArrayList<ScratchTenantDatabase>()
+    private val created = CopyOnWriteArrayList<SyntheticTenant>()
+
+    /** A clinic in the shared database. */
+    lateinit var clinicA: SyntheticTenant
+
+    /** Another clinic in the same shared database: between it and [clinicA] stands row-level security alone. */
+    lateinit var clinicB: SyntheticTenant
+
+    /** A hospital in a database of its own. */
+    lateinit var hospital: SyntheticTenant
+
+    /** Every tenant that the command has made in this cell, the three above first. */
+    val tenants: List<SyntheticTenant> get() = created
+
+    /** The tenant databases of the cell. */
+    val databases: List<ScratchTenantDatabase> get() = listOf(scratch.shared, scratch.dedicated) + extraDatabases
+
+    private val owners = CredentialSource { credential ->
+        databases.firstOrNull { scratch.ownerCredentialName(it) == credential }?.ownerCredential
+            ?: throw IllegalStateException("No such scratch credential: $credential")
+    }
+
+    /** The command that creates a tenant, over this cell and as its owner roles: the code that creates a real customer. */
+    val creation: TenantCreation by lazy {
+        val owner = scratch.catalogue.ownerCredential
+        TenantCreation(MigrationSettings(scratch.catalogue.jdbcUrl, owner.user, owner.password), owners, BASE_DOMAIN)
+    }
+
+    fun create() {
+        scratch.createEmpty()
+        clinicA = createTenant("clinic-a", scratch.shared, "عيادة تجريبية أ", "Synthetic Clinic A")
+        clinicB = createTenant("clinic-b", scratch.shared, "عيادة تجريبية ب", "Synthetic Clinic B")
+        hospital = createTenant("hospital-c", scratch.dedicated, "مستشفى تجريبي ج", "Synthetic Hospital C")
+    }
+
+    fun remove() {
+        extraDatabases.forEach { it.remove() }
+        scratch.remove()
+    }
+
+    /** One more synthetic tenant, made by the command. The running core serves it from its next reading of the catalogue. */
+    fun createTenant(shortName: String, database: ScratchTenantDatabase, nameAr: String, nameEn: String): SyntheticTenant {
+        val made = creation.create(
+            NewTenant(
+                shortName = shortName, nameAr = nameAr, nameEn = nameEn, database = database.database,
+                firstFacility = FirstFacility(FIRST_FACILITY_CODE, "المنشأة الرئيسية", "Main facility"),
+            ),
+        )
+        return SyntheticTenant(shortName, TenantId.of(made.id), made.addresses.first(), FacilityId(made.facilityId), database).also { created += it }
+    }
+
+    /**
+     * One more dedicated database, registered in the cell's catalogue and empty. Add it before the
+     * core is pointed at the cell: the core is told its login to each database when it starts.
+     */
+    fun addDedicatedDatabase(suffix: String): ScratchTenantDatabase {
+        val database = ScratchTenantDatabase("${name}_$suffix")
+        database.create()
+        extraDatabases += database
+        scratch.credentials[scratch.credentialName(database)] = database.coreCredential
+        scratch.registerAt(scratch.serverHost, scratch.serverPort, database, "dedicated")
+        return database
+    }
+
+    /**
+     * The settings that point the core at this cell: its catalogue, and the core's own login to
+     * each tenant database under the name that the cell's catalogue gives it.
+     */
+    fun coreSettings(): Map<String, String> = buildMap {
+        put("nitasi.tenancy.catalogue-url", scratch.catalogue.jdbcUrl)
+        put("nitasi.tenancy.catalogue-username", scratch.catalogue.coreCredential.user)
+        put(RoutingConfiguration.CATALOGUE_PASSWORD, scratch.catalogue.coreCredential.password)
+        databases.forEach { database ->
+            val base = EnvironmentCredentials.variableBase(scratch.credentialName(database))
+            put("${base}_USER", database.coreCredential.user)
+            put("${base}_PASSWORD", database.coreCredential.password)
+        }
+    }
+
+    /** For a test class that builds a cell of its own, in its `@DynamicPropertySource`. */
+    fun pointTheCoreAt(registry: DynamicPropertyRegistry) = coreSettings().forEach { (setting, value) -> registry.add(setting) { value } }
+
+    /**
+     * What every module's tests show of a record they made, through the module's own lookup:
+     * [finds] finds it as [owner], as neither of the other two tenants, and not at all with no
+     * tenant bound.
+     *
+     * [owner] must be one of the clinics. Only the other clinic shares its database, so only then
+     * does this try what no routing helps with. A record of the hospital is alone in its database,
+     * and the same check would pass there with every protection of the table gone.
+     *
+     * This goes through the module, so it passes while either barrier holds: the module's own
+     * filter or the table's policy. To see the policy by itself, also call
+     * [assertEachClinicReadsOnlyItsOwnRows] for each table that the module adds.
+     */
+    fun assertSeenOnlyBy(owner: SyntheticTenant, finds: () -> Boolean) {
+        val others = listOf(clinicA, clinicB, hospital).filter { it !== owner }
+        require(others.any { it.database === owner.database }) {
+            "Write the record as a clinic. $owner is alone in its database, so no other tenant could find its record whatever the table's protection."
+        }
+        assertThat(owner.bound(finds)).describedAs("%s finds its own record", owner).isTrue()
+        others.forEach { other ->
+            assertThat(other.bound(finds)).describedAs("%s finds a record of %s", other, owner).isFalse()
+        }
+        val unbound = runCatching(finds)
+        assertThat(generateSequence(unbound.exceptionOrNull()) { it.cause }.any { it is NoTenantBound })
+            .describedAs("with no tenant bound the lookup must be refused for want of one, but: %s", unbound)
+            .isTrue()
+    }
+
+    /**
+     * What the policy of [table] does by itself, with the module's own filter out of the way. Each
+     * clinic reads the whole table with no filter at all, through the template and the
+     * transactions that every module gets ([jdbc] and [transactions] are the core's own beans), and
+     * must be shown its own rows and no other's.
+     *
+     * Both clinics must hold a row in the table first: with nothing of the other clinic there to
+     * hide, the check would show nothing, so it fails instead of passing.
+     */
+    fun assertEachClinicReadsOnlyItsOwnRows(table: String, jdbc: JdbcTemplate, transactions: TransactionTemplate) {
+        require(Regex("[a-z][a-z0-9_]*").matches(table)) { "Not a table name: $table" }
+        listOf(clinicA, clinicB).forEach { clinic ->
+            val tenantsOfTheRows = clinic.bound { transactions.execute { jdbc.queryForList("select distinct tenant_id from $table", UUID::class.java) }!! }
+            assertThat(tenantsOfTheRows)
+                .describedAs("%s reads %s with no filter. It must be shown rows of its own, so give each clinic a row first, and of nobody else", clinic, table)
+                .containsExactly(clinic.id.value)
+        }
+    }
+
+    /** Requests to the core that listens on [port], each at a tenant's own address, as the cell's gateway passes them on. */
+    fun web(port: Int) = Web(port)
+
+    class Web(private val port: Int) {
+
+        /** A GET at the address of [at], signed in as that tenant unless [signedInAs] says otherwise; null is no sign-in. */
+        fun get(at: SyntheticTenant, path: String, signedInAs: SyntheticTenant? = at): RawHttp.Response =
+            RawHttp.get(port, at.address, path, *signIn(signedInAs))
+
+        fun post(at: SyntheticTenant, path: String, body: String = "", signedInAs: SyntheticTenant? = at): RawHttp.Response =
+            RawHttp.request(port, "POST", at.address, path, body, *signIn(signedInAs))
+
+        private fun signIn(tenant: SyntheticTenant?): Array<String> = if (tenant == null) emptyArray() else arrayOf(testSignIn(tenant.id))
+    }
+
+    companion object {
+        /** The domain under which each synthetic tenant has its address. `.test` never leads anywhere. */
+        const val BASE_DOMAIN = "nitasi.test"
+
+        /** The code of the first facility that the command gives each tenant here. */
+        const val FIRST_FACILITY_CODE = "MAIN"
+    }
+}
+
+/** One synthetic tenant of a [TwoTenantCell]. */
+internal class SyntheticTenant(
+    val shortName: String,
+    val id: TenantId,
+    /** Its web address: the host name that a request for it carries. */
+    val address: String,
+    /** The first facility that the command gave it, for a module's test to hang its own records on. */
+    val facility: FacilityId,
+    /** The database that holds it. */
+    val database: ScratchTenantDatabase,
+) {
+
+    /** Runs [work] with this tenant bound, as a request for it does once it is signed in. */
+    fun <T> bound(work: () -> T): T = TenantBinder.bind(id, work)
+
+    override fun toString() = shortName
+}
+
+/**
+ * Marks a database test of a module. It starts the whole core, on a port of its own, over one
+ * [TwoTenantCell] that all such tests of a run share, with the stand-in for sign-in until P1-02.
+ * The cell and the core are made once for the run, so a test class costs no setup of its own.
+ *
+ * Because the cell is shared, a test here:
+ * - gives what it writes a code or name of its own, and expects other tests' rows beside its own;
+ * - never changes the cell itself: no tenant suspended, no fault planted, no database added, and
+ *   the first facility of each tenant left as it is, switched on, because every other class hangs
+ *   its records on it. A test that needs any of that builds a [TwoTenantCell] of its own and
+ *   points the core at it ([TwoTenantCell.pointTheCoreAt]), as `EndToEndIsolationIT` does.
+ *
+ * Put nothing else on the class that Spring reads:
+ * - `@ActiveProfiles` of the class's own replaces the one here, and the stand-in for sign-in is gone;
+ * - `@TestPropertySource`, `@DynamicPropertySource`, a mocked bean or a nested configuration make
+ *   Spring start a second core over the same cell, which works and costs the run that start.
+ */
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.RUNTIME)
+@Tag("integration")
+@ExtendWith(SharedTwoTenants.RemovedAfterTheRun::class)
+@ActiveProfiles(ADDRESS_TEST_PROFILE)
+@ContextConfiguration(initializers = [SharedTwoTenants.PointTheCoreAtIt::class])
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+internal annotation class WithTwoTenants
+
+/**
+ * The one cell that every [WithTwoTenants] test of a run shares, made when the first of them needs
+ * it. Its databases have fixed names, so the tests must stay in one process at a time, as they are
+ * (Gradle's `maxParallelForks` is 1).
+ */
+internal object SharedTwoTenants {
+
+    private var made: TwoTenantCell? = null
+    private val cores = CopyOnWriteArrayList<ConfigurableApplicationContext>()
+
+    /** How many cores were started over the shared cell in this run. One, unless a class brought settings of its own. */
+    val coresStarted: Int get() = cores.size
+
+    @Synchronized
+    private fun cell(): TwoTenantCell = made ?: TwoTenantCell("two").also { cell ->
+        try {
+            cell.create()
+        } catch (failure: Throwable) {
+            // Half a cell is of no use and would be left on the server: take away what was made.
+            try {
+                cell.remove()
+            } catch (alsoFailed: Throwable) {
+                failure.addSuppressed(alsoFailed)
+            }
+            throw failure
+        }
+        made = cell
+    }
+
+    /** Stops the cores that were started over the cell, then removes its databases and roles. */
+    @Synchronized
+    private fun remove() {
+        cores.forEach { core -> runCatching { core.close() } }
+        cores.clear()
+        made?.remove()
+        made = null
+    }
+
+    /** Points a core at the shared cell before it starts, and hands the cell to the tests as a bean. */
+    class PointTheCoreAtIt : ApplicationContextInitializer<ConfigurableApplicationContext> {
+        override fun initialize(context: ConfigurableApplicationContext) {
+            val cell = cell()
+            TestPropertyValues.of(cell.coreSettings()).applyTo(context)
+            context.beanFactory.registerSingleton("twoTenantCell", cell)
+            cores += context
+        }
+    }
+
+    /** Removes the shared cell once, after the last test class of the run. */
+    class RemovedAfterTheRun : BeforeAllCallback {
+        override fun beforeAll(context: ExtensionContext) {
+            context.root.getStore(ExtensionContext.Namespace.GLOBAL).computeIfAbsent(RemovedAfterTheRun::class.java) { AutoCloseable { remove() } }
+        }
+    }
+}

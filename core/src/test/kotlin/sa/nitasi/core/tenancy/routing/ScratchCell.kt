@@ -46,15 +46,26 @@ internal class ScratchCell(name: String) {
 
     fun credentialName(database: ScratchTenantDatabase) = "scratch/core/${database.database}"
 
+    /** The name that the scratch catalogue gives the owner role's login to [database]. */
+    fun ownerCredentialName(database: ScratchTenantDatabase) = "scratch/owner/${database.database}"
+
     fun create() {
+        createEmpty()
+        clinicA = addTenant("clinic-a", shared, sharedId, "shared", "عيادة تجريبية أ", "Synthetic Clinic A")
+        clinicB = addTenant("clinic-b", shared, sharedId, "shared", "عيادة تجريبية ب", "Synthetic Clinic B")
+        hospital = addTenant("hospital-c", dedicated, dedicatedId, "dedicated", "مستشفى تجريبي ج", "Synthetic Hospital C")
+    }
+
+    /**
+     * The databases and the register, with no tenant yet: for a cell whose tenants the command
+     * that creates a tenant makes (`TwoTenantCell`). [clinicA], [clinicB] and [hospital] stay unset.
+     */
+    fun createEmpty() {
         all.forEach { it.create() }
         credentials.clear()
         listOf(shared, dedicated).forEach { credentials[credentialName(it)] = it.coreCredential }
         sharedId = register(shared, "shared")
         dedicatedId = register(dedicated, "dedicated")
-        clinicA = addTenant("clinic-a", shared, sharedId, "shared", "عيادة تجريبية أ", "Synthetic Clinic A")
-        clinicB = addTenant("clinic-b", shared, sharedId, "shared", "عيادة تجريبية ب", "Synthetic Clinic B")
-        hospital = addTenant("hospital-c", dedicated, dedicatedId, "dedicated", "مستشفى تجريبي ج", "Synthetic Hospital C")
     }
 
     fun remove() = all.forEach { it.remove() }
@@ -67,7 +78,7 @@ internal class ScratchCell(name: String) {
             "insert into tenant_database (kind, host, port, database_name, credential_name, owner_credential_name) " +
                 "values (?, ?, ?, ?, ?, ?) returning id",
             UUID::class.java,
-            kind, host, port, database.database, credentialName(database), "scratch/owner/${database.database}",
+            kind, host, port, database.database, credentialName(database), ownerCredentialName(database),
         )!!
     }
 

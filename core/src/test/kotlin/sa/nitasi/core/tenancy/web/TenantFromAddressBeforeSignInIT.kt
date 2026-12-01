@@ -62,7 +62,7 @@ internal class TenantFromAddressBeforeSignInIT(
         listOf(
             arrayOf(),
             arrayOf("Authorization: Bearer anything"),
-            arrayOf("Authorization: Test ${cell.clinicA}"),
+            arrayOf(testSignIn(cell.clinicA)),
             arrayOf("Cookie: session=anything", "X-Tenant: ${cell.clinicA}"),
         ).forEach { headers ->
             listOf("/", "/api/anything", "/error", "/actuator/health").forEach { path ->
