@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 to 7 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. Steps 1 to 8 of 9 are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -556,7 +556,7 @@ only through `OrganisationChanges`, always for the tenant bound to the work.
 - **Not built here.** Changing a department's parent, code or kind, or moving it to another
   facility: they come with the setup screens (P6-10), which will need a check against a loop of
   parents. That every tenant has a facility is the job of the command that creates a tenant
-  (step 8). Choosing the facility a session works in arrives with sign-in and the app shell
+  ([step 8](#creating-a-tenant-step-8)). Choosing the facility a session works in arrives with sign-in and the app shell
   (P1-02, P1-21). No cache: a lookup is one read by key.
 
 ## Changing the databases (migrations)
@@ -603,9 +603,69 @@ against each production database, at migration time.
   version of the core. The core's role may read Flyway's record for this (tenant migration V4); the
   record holds no customer data. The migration step uses the check, and so does the core when it
   first connects to a database (step 5).
-- **Registering the databases.** Until step 8 creates tenants, `register-development-databases`
-  puts the local databases in the catalogue. It refuses to run unless `NITASI_REGISTER_DATABASES`
-  names them, which production never sets, and it only adds rows.
+- **Registering the databases.** `register-development-databases` puts the local databases in
+  the catalogue. It refuses to run unless `NITASI_REGISTER_DATABASES` names them, which production
+  never sets, and it only adds rows. Making a database, and registering it in production, belongs
+  to the hosting (P1-29); the command that creates a tenant (step 8, below) needs the database to
+  be registered already.
+
+### Creating a tenant (step 8)
+
+`java -jar core.jar create-tenant --short-name=demo-clinic ...`, from the same image as the core
+and the migration step, as the owner role. The running core never creates a tenant, and its own
+logins cannot write the catalogue. The command is in `sa.nitasi.migrate`, outside the core's own
+package, so that the core's start-up never finds it and no code in the core can call it.
+
+| Option | Meaning |
+| --- | --- |
+| `--short-name` | The part of the Nitasi address before the domain: `demo-clinic` gives `demo-clinic.<base domain>`. The base domain is the cell's setting `NITASI_TENANT_BASE_DOMAIN` |
+| `--name-ar`, `--name-en` | What the sign-in page shows. The legal names default to these (`--legal-name-ar`, `--legal-name-en`) |
+| `--database` | The name of a database that the catalogue already lists. Choosing a dedicated or a shared one, and a server of its own or a shared one, is choosing which one |
+| `--domain` | The customer's own domain, in addition to the Nitasi address. May be given more than once |
+| `--languages` | `ar,en` (default), `en,ar`, `ar` or `en`. The first is the sign-in page's default |
+| `--facility-code`, `--facility-name-ar`, `--facility-name-en`, `--time-zone` | The tenant's first facility. Every tenant has at least one. The time zone defaults to `Asia/Riyadh` |
+
+Options are read strictly: an unknown one, a word that is not an option, or one given twice stops
+the command before it touches a database. The rules the tables hold (short name, addresses,
+languages, names, facility code, time zone) are checked first, and every problem is named, so a
+mistake is not found half-way.
+
+What it does, in this order, so that nothing is half-served at any point:
+
+1. **Before writing anything:** reads the register for the database, logs in to it as its owner
+   role and checks that it is at this build's version, and refuses a short name or an address
+   that is taken, and a second tenant in a dedicated database.
+2. **In the catalogue, in one transaction:** the tenant as `setting_up`, and its addresses. A
+   tenant that is being set up is served nowhere; its addresses answer 404.
+3. **In the tenant's database, in one transaction as the owner role:** its `tenant` row with the
+   catalogue's ID, its first facility, and the event `FacilityAdded` for it, the same event in
+   the same shape that the organisation module writes. Forced row-level security binds the owner
+   too, so the tenant is set for the transaction first, as for every role (rule R7).
+4. **In the catalogue:** the tenant becomes `active`. The core serves it from its next reading of
+   the catalogue, within about a minute.
+
+Two databases cannot share a transaction, so the failures are handled by name:
+
+- If step 3 fails, nothing was written there, and the rows of step 2 are removed again. If that
+  removal fails as well, the message says that the tenant is left as `setting_up`, which is
+  served nowhere, and which rows to remove by hand.
+- If step 4 fails, the tenant exists in both places and is still `setting_up`. The message says
+  so, and to set its status to `active` once the catalogue is reachable. A new run with the same
+  short name is refused by name, so nothing is made twice.
+
+**Not built here.** Making the database itself and its logins (P1-29); moving a tenant between
+databases, joining or splitting tenants, and deleting one (not part of P1-01); and the setup
+screens (P6-10). Secrets are read as they are for the migration step, from the secrets store in
+production (P1-30) and from `NITASI_CREDENTIAL_<NAME>_USER` and `_PASSWORD` on a developer machine
+and in the pipeline.
+
+**Development tenants.** `create-development-tenants` makes the three synthetic tenants of a
+developer machine, with made-up names: `demo-clinic-a` and `demo-clinic-b` in the shared database
+and `demo-hospital-c` in the dedicated one, each with a facility `MAIN`. It refuses to run
+unless `NITASI_REGISTER_DATABASES` names the databases, like the registration, and it leaves a
+tenant that exists alone. `./gradlew createDevelopmentTenants -Plocal` runs it after `migrate`;
+the addresses are `demo-clinic-a.nitasi.localhost`, which a browser resolves to the machine
+itself. It is not part of `integrationTest`: the tests make their own tenants in scratch databases.
 
 ### Adding a foreign key to an existing table
 
@@ -803,6 +863,10 @@ with a third, always as the core's own role:
   request lines that a gateway or an attacker could send, to the whole core over a scratch cell.
   `TenantFromAddressBeforeSignInIT` shows that the core as built answers no tenant data at any
   address until sign-in exists.
+- A tenant created by the command: `CreateTenantIT`, over a scratch cell, shows what it writes
+  in the catalogue and in the tenant's database, that the core serves the new tenant from its
+  next reading and sees only its own rows, that the first facility's event has the shape of the
+  module's own, and what each failure leaves behind (step 8).
 - A role that breaks R2, R4 or R5: the core refuses the database.
 
 Step 5 already proves the lines about connections, in `RoutingIT` and `RoutingUnderFaultsIT`:
@@ -817,7 +881,7 @@ Other modules reuse the same two-tenant setup, so each module's own tests run un
 ## Build order
 
 Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-to 7 are built.
+to 8 are built.
 
 | Step | What it delivers |
 | --- | --- |

@@ -1,0 +1,122 @@
+package sa.nitasi.migrate
+
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
+
+/** The command's own rules, which need no database: what it accepts, and how it reads its options. */
+class CreateTenantTest {
+
+    private val domain = "nitasi.test"
+
+    private fun request(
+        shortName: String = "demo-clinic",
+        languages: List<String> = listOf("ar", "en"),
+        domains: List<String> = emptyList(),
+        facility: FirstFacility = FirstFacility("MAIN", "المنشأة الرئيسية", "Main facility"),
+        nameEn: String = "Synthetic Clinic",
+    ) = NewTenant(shortName, "عيادة تجريبية", nameEn, "nitasi_shared_01", languages, domains, firstFacility = facility)
+
+    private fun problems(request: NewTenant) = TenantRules.problems(request, domain)
+
+    @Test
+    fun `a complete request has no problem`() {
+        assertThat(problems(request())).isEmpty()
+        assertThat(problems(request(domains = listOf("portal.demo-clinic.example"), languages = listOf("en")))).isEmpty()
+    }
+
+    @Test
+    fun `a short name is part of an address, so it must be one`() {
+        listOf("Demo-Clinic", "demo_clinic", "-demo", "demo-", "demo.clinic", "", "a".repeat(64), "عيادة").forEach {
+            assertThat(problems(request(shortName = it))).describedAs(it).anyMatch { p -> p.contains("--short-name") }
+        }
+        assertThat(problems(request(shortName = "a".repeat(63)))).isEmpty()
+    }
+
+    @Test
+    fun `a customer's own domain is a plain lower-case address and not the Nitasi one`() {
+        listOf("Portal.Example.com", "https://portal.example.com", "portal.example.com:8080", "portal.example.com/x", "localhost", "10.0.0.1", "").forEach {
+            assertThat(problems(request(domains = listOf(it)))).describedAs(it).anyMatch { p -> p.contains("--domain") }
+        }
+        assertThat(problems(request(domains = listOf("demo-clinic.$domain")))).anyMatch { it.contains("the Nitasi address") }
+        assertThat(problems(request(domains = listOf("a.example.com", "a.example.com")))).anyMatch { it.contains("twice") }
+    }
+
+    @Test
+    fun `the sign-in page offers the languages that the catalogue allows`() {
+        listOf(listOf("ar"), listOf("en"), listOf("ar", "en"), listOf("en", "ar")).forEach { assertThat(problems(request(languages = it))).isEmpty() }
+        listOf(emptyList(), listOf("fr"), listOf("ar", "ar"), listOf("ar", "en", "fr"), listOf("AR")).forEach {
+            assertThat(problems(request(languages = it))).describedAs("$it").anyMatch { p -> p.contains("--languages") }
+        }
+    }
+
+    @Test
+    fun `names are held to the rule of the tables`() {
+        listOf("", " Padded", "Padded ", "Tab\there", "a".repeat(201)).forEach {
+            assertThat(problems(request(nameEn = it))).describedAs(it).anyMatch { p -> p.contains("--name-en") }
+        }
+        assertThat(problems(request(nameEn = "a".repeat(200)))).isEmpty()
+    }
+
+    @Test
+    fun `the first facility has a code and a time zone that the module accepts`() {
+        listOf("main", "-MAIN", "MAIN-", "MA IN", "", "A".repeat(21)).forEach {
+            assertThat(problems(request(facility = FirstFacility(it, "أ", "A")))).describedAs(it).anyMatch { p -> p.contains("--facility-code") }
+        }
+        listOf("Riyadh", "Asia/Nowhere", "UTC", "Asia/Riyadh ", "").forEach {
+            assertThat(problems(request(facility = FirstFacility("MAIN", "أ", "A", it)))).describedAs(it).anyMatch { p -> p.contains("--time-zone") }
+        }
+        assertThat(problems(request(facility = FirstFacility("MAIN", "أ", "A", "Asia/Dubai")))).isEmpty()
+    }
+
+    @Test
+    fun `options are read strictly`() {
+        val parsed = CommandOptions.parse(
+            arrayOf("--short-name=demo", "--domain=a.example.com", "--domain=b.example.com"),
+            CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED,
+        )
+        assertThat(parsed["short-name"]).containsExactly("demo")
+        assertThat(parsed["domain"]).containsExactly("a.example.com", "b.example.com")
+
+        fun refused(vararg args: String) = assertThatThrownBy { CommandOptions.parse(arrayOf(*args), CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED) }
+        refused("--short-nam=demo").hasMessageContaining("Unknown option --short-nam")
+        refused("short-name=demo").hasMessageContaining("is not an option")
+        refused("--short-name").hasMessageContaining("is not an option")
+        refused("--short-name=a", "--short-name=b").hasMessageContaining("--short-name is given twice")
+    }
+
+    @Test
+    fun `a request is built from the options, with the defaults the design names`() {
+        val options = CommandOptions.parse(
+            arrayOf(
+                "--short-name=demo", "--name-ar=عيادة", "--name-en=Clinic", "--database=nitasi_shared_01",
+                "--facility-code=MAIN", "--facility-name-ar=رئيسية", "--facility-name-en=Main",
+            ),
+            CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED,
+        )
+        val built = CreateTenantOptions.request(options)
+        assertThat(built.languages).containsExactly("ar", "en")
+        assertThat(built.ownDomains).isEmpty()
+        assertThat(built.legalNameEn).isEqualTo("Clinic")
+        assertThat(built.firstFacility.timeZone).isEqualTo("Asia/Riyadh")
+
+        val missing = CommandOptions.parse(arrayOf("--short-name=demo"), CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED)
+        assertThatThrownBy { CreateTenantOptions.request(missing) }.hasMessage("--name-ar is required")
+    }
+
+    @Test
+    fun `the base domain must be set, and must be a domain`() {
+        assertThatThrownBy { TenantCreation.from { null } }.hasMessageContaining(TenantCreation.BASE_DOMAIN)
+        assertThatThrownBy { TenantCreation.from(settings("localhost:8080")) }.hasMessageContaining("is not a domain with")
+        assertThatThrownBy { TenantCreation.from(settings("Nitasi")) }.hasMessageContaining("is not a domain with")
+        // Upper case is read as the lower case that the catalogue keeps.
+        TenantCreation.from(settings("Nitasi.SA"))
+    }
+
+    private fun settings(baseDomain: String): (String) -> String? = mapOf(
+        TenantCreation.BASE_DOMAIN to baseDomain,
+        MigrationSettings.CATALOGUE_URL to "jdbc:postgresql://localhost:5432/x",
+        MigrationSettings.CATALOGUE_USER to "u",
+        MigrationSettings.CATALOGUE_PASSWORD to "p",
+    )::get
+}

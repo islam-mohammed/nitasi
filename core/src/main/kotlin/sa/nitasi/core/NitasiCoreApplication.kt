@@ -2,6 +2,8 @@ package sa.nitasi.core
 
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication
+import sa.nitasi.migrate.runCreateDevelopmentTenants
+import sa.nitasi.migrate.runCreateTenant
 import sa.nitasi.migrate.runDevelopmentRegistration
 import sa.nitasi.migrate.runMigrationStep
 
@@ -23,6 +25,8 @@ fun main(args: Array<String>) {
     when (args.firstOrNull()) {
         "migrate" -> runMigrationStep(args.drop(1).toTypedArray())
         "register-development-databases" -> runDevelopmentRegistration(args.drop(1).toTypedArray())
+        "create-tenant" -> runCreateTenant(args.drop(1).toTypedArray())
+        "create-development-tenants" -> runCreateDevelopmentTenants(args.drop(1).toTypedArray())
         else -> runApplication<NitasiCoreApplication>(*args)
     }
 }
