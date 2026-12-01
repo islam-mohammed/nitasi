@@ -1,0 +1,339 @@
+# Sign-in: who may act for a customer
+
+**Status: design, 2 December 2026. No step is built yet; see [Build order](#build-order).**
+Task P1-02. The owner chose Zitadel as the identity server on 1 December 2026, and accepted the
+recommendation on each open point on 2 December 2026. Both are recorded under
+[Choosing the identity server](#choosing-the-identity-server) and [Decisions](#decisions).
+
+[tenancy.md](tenancy.md) keeps customers apart once the core knows which customer a request
+belongs to. This document is about how the core comes to know it: who the person is, and which
+customer they act for. A mistake here binds the wrong tenant, and a wrong binding defeats both
+barriers between customers ([known limit 2](tenancy.md#known-limits) of tenancy.md). So the check
+of a sign-in is the most sensitive code in this task, and the design keeps it small, strict and
+tested from every side.
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Identity server | The service that holds staff accounts, asks for passwords and second factors, and tells the core who signed in. Here: Zitadel, self-hosted |
+| Instance | Zitadel's word for one separate identity server inside one installation: its own accounts, settings, signing keys and address. Each tenant has one |
+| Sign-in address | The web address of a tenant's instance, where its sign-in pages are, for example `demo-clinic.login.nitasi.sa` |
+| Issuer | The name an instance signs its tokens with. In Zitadel it is the sign-in address the request came in on |
+| Token | A statement signed by an instance: who signed in, for which application, until when |
+| Session | What the core gives the browser after a sign-in, so that the person need not sign in for every request |
+| Sealed cookie | A cookie whose content the core has encrypted and signed with its own key: the browser carries it but can neither read nor change it |
+| Re-check | The core asking the instance again, every few minutes, whether the session may go on |
+
+## The design in brief
+
+1. **Each tenant has its own Zitadel instance.** Its accounts belong to that tenant alone, as the
+   owner required on 29 November 2026 (an account belongs to one tenant).
+2. **The address chooses the instance, never the token.** The core finds the tenant from the
+   request's host name, as built in P1-01, and the catalogue says which sign-in address belongs to
+   that tenant. A token counts only if that instance signed it. Nothing written inside a token can
+   make the core trust another instance.
+3. **The core holds the session.** After a sign-in the browser carries only a sealed cookie, bound
+   to the one address, that no script in the page can read. Tokens never reach the browser.
+4. **The session is short and re-checked.** Every five minutes the core asks the instance whether
+   the person may go on. A deactivated account or an ended session loses access within that time.
+   A suspended tenant is refused at once, by the check P1-01 built.
+5. **Customers never use Zitadel's own administration.** Nitasi sets up each instance through its
+   own command, and users are added through Nitasi's own command, later its own screens.
+6. **The core never binds a tenant to sign someone in.** The sign-in itself reads no tenant
+   database. A tenant is bound only after a valid session names the same tenant as the address,
+   exactly as `TenantFromAddress` does today.
+
+## Choosing the identity server
+
+The owner chose **self-hosted Zitadel v4** on 1 December 2026, in place of the Keycloak that the
+architecture first named. Four were compared, from each project's own documentation, code and
+security advisories, read on 1 December 2026:
+
+| | Keycloak 26.8 | Zitadel 4.21 | Ory Kratos and Hydra (open source) | Authelia 4.39 |
+| --- | --- | --- | --- | --- |
+| Many customers in one installation | Yes: realms, or organisations in one realm | Yes: instances, or organisations in one instance | No: "intended for single-tenant use only"; multi-tenancy needs Ory's paid licence | No tenant concept |
+| A customer's own corporate sign-in | Yes | Yes, per organisation | Paid licence only | Not released |
+| Memory | About 1.25 GB per copy (vendor sizing guide) | About 512 MB per copy, plus a separate sign-in container; the vendor sizes its database generously | Not published | Not published |
+| Arabic sign-in pages | Translated, and laid out right to left | Translated, but laid out left to right | No pages: you build them | Translated |
+| Licence | Apache 2.0 | AGPL-3.0 since version 3 (March 2025) | Apache 2.0 | Apache 2.0 |
+| Security advisories on GitHub, December 2025 to November 2026 | 1 critical, 12 high (Keycloak publishes many more through Red Hat) | 8 critical, 35 high | | |
+| Releases | About monthly | About every 4 or 5 days; fixes go to the newest line only | | |
+
+Ory and Authelia do not meet the needs. Claude recommended Keycloak, because several of Zitadel's
+advisories crossed from one organisation or instance to another. The owner weighed that and chose
+Zitadel: it is built for one product serving many customer organisations, it keeps every change as
+an event, it is lighter, and it runs on the PostgreSQL we already operate. The risks are taken on
+knowingly, each with its answer:
+
+| Risk | Answer |
+| --- | --- |
+| Flaws that cross organisations or instances | An instance for each customer ([decision 1](#decisions)); the newest patch only ([decision 10](#decisions)); customers have no access to Zitadel's administration ([decision 6](#decisions)); its administration paths are never public; OAuth token exchange, which had such a flaw in June 2026, stays switched off |
+| A flaw that reaches the whole installation, such as GHSA-qx3g-qf45-rmvq (1 December 2026, fixed in 4.20.8), where an organisation account could make itself administrator of every instance | The same answers. The account it needs is one that only Nitasi's own command holds. [Known limit](#known-limits) 1 |
+| Sign-in pages left to right in Arabic | Step 8 adds right-to-left layout ([decision 4](#decisions)) |
+| AGPL-3.0 | A lawyer confirms before production ([decision 11](#decisions)) |
+| Frequent releases | A patch policy ([decision 10](#decisions)) |
+
+## Decisions
+
+Settled by the owner on 2 December 2026, each as recommended.
+
+| # | Question | Decided | Why, and what it costs |
+| --- | --- | --- | --- |
+| 1 | How customers are laid out in Zitadel | **One instance for each tenant** | Each tenant then has its own issuer, signing keys and accounts, so an account belongs to one tenant by construction and a token signed for one tenant cannot be taken for another's. The alternative, one instance with an organisation for each tenant, shares one issuer, lets one account belong to several organisations, and puts every customer behind the boundary where this year's flaws were. Cost: each instance's settings are set once, by the setup command; nothing per month |
+| 2 | The sign-in address | **Its own address for each tenant**, such as `demo-clinic.login.nitasi.sa`. A tenant's own domain gets a sign-in address under that domain | Zitadel's paths stay off the customer's main address, and the gateway can expose exactly the sign-in paths. Keeping each sign-in address in the same site as its main address lets the session cookie refuse requests from other sites. Cost: one more certificate rule (P1-29) |
+| 3 | Where the browser keeps the session | **The core holds it; the browser carries a sealed cookie** | A script slipped into a page cannot carry a sign-in away to use elsewhere. Spring's own session store cannot be used: its tables carry no tenant and delete in cascades, and it reaches the database on threads with no tenant. The sealed cookie needs no store at all. Cost: more code in step 4, and one key in the secrets store |
+| 4 | Arabic sign-in pages | **Zitadel's own sign-in pages, with right-to-left layout and Nitasi's colours added, and the change offered back to Zitadel** | Zitadel's tested flows for passwords, passkeys, second factors and recovery codes stay theirs. Writing our own pages would mean writing those flows ourselves. Cost: our copy follows each Zitadel update until Zitadel takes the change |
+| 5 | How a new tenant's first user comes to exist | **The setup command creates the tenant's first administrator and prints a one-time invitation link**, which the person setting up the customer hands over securely, until an email service exists. At the first sign-in they set a password and a second factor | Nobody else ever knows the password. Zitadel sends no email when it creates an instance, so the command asks it for the invitation itself |
+| 6 | Who manages users afterwards | **Never the customer through Zitadel's administration.** Nitasi's own command adds users until Nitasi's user screens arrive (P1-04, P6-10) | Zitadel's administration is where the installation-wide flaw of 1 December 2026 sits |
+| 7 | Second factor and password | **A second factor for everyone** (a passkey or an authenticator app, with recovery codes). **Passwords of at least 12 characters, with no forced change.** **Lockout after 10 failed attempts**, unlocked by Nitasi's command for now. **A session lasts at most 12 hours (one shift), and ends after 30 minutes without use** | Health data needs more than a password. Forced changes lead to weaker passwords. Returning after 30 minutes away is quick with a passkey |
+| 8 | A tenant suspended while its staff are signed in | **Refused at once**, as today: the core checks the tenant's status on every request, and a suspended tenant is answered 403 within about a minute of the change. **Suspending also blocks the tenant's instance**, so nobody can sign in again | There is no command that suspends a tenant yet. Whichever task builds it adds the block |
+| 9 | Zitadel's own database | **Its own database, on the catalogue's server, never on a server that holds tenant data.** We create the database and its login ourselves, so only that login may connect (rule R4) | Zitadel must own its database, because it changes its own tables while it runs; no other role needs or gets anything there. Cost: none beyond the catalogue's server. Production is set up in P1-29 |
+| 10 | Keeping Zitadel up to date | **Critical fixes in production within 2 days, high within 7, everything else monthly** | Each is a release the owner approves: a few more approvals a month than with Keycloak |
+| 11 | AGPL-3.0 | **A lawyer confirms before production** that running Zitadel unchanged as a separate service places no duty on us, and looks at our copy of the sign-in pages, which is a change | Zitadel says use without change "doesn't trigger reciprocal requirements". It does not hold up the build |
+| 12 | What P1-02 leaves to others | See [Not part of P1-02](#not-part-of-p1-02) | |
+
+## How a sign-in works
+
+1. A member of staff opens `demo-clinic.nitasi.sa`. The web app asks the core for the sign-in
+   page (`GET /api/sign-in-page`, as built in P1-01) and shows the customer's name.
+2. "Sign in" sends the browser to the core: `GET /api/sign-in/start`. The core finds the tenant
+   from the address, reads from the catalogue the sign-in address that belongs to that address, and
+   sends the browser there with a standard OpenID Connect request: authorisation code, with PKCE,
+   a `state` and a `nonce`. It keeps what it needs to check the answer in a short-lived sealed
+   cookie.
+3. The tenant's instance asks for the password and the second factor, on its own pages, in Arabic
+   or English.
+4. The instance sends the browser back to `GET /api/sign-in/callback` on the same address, with a
+   one-time code.
+5. The core exchanges the code at the same instance, proving itself with a key rather than a shared
+   password (`private_key_jwt`), and checks what comes back ([The check of a sign-in](#the-check-of-a-sign-in)).
+   Zitadel makes that key for the core's application in each instance, so the core holds one key
+   for each tenant.
+6. The core seals a session into a cookie and sends the browser back into the web app.
+7. Every later request carries that cookie. `SignInCheck` opens it, and `TenantFromAddress` binds
+   the tenant only if it names the tenant of the address, as it does today.
+
+Steps 2, 4 and 5 run with no tenant bound and read no tenant database. The paths answered before
+sign-in grow from one to three: the sign-in page, the start and the callback. `TenantFromAddress`
+still answers every other path 401 without a session, and still answers an unknown address 404 and
+a suspended tenant 403 before any of them.
+
+## The check of a sign-in
+
+This is the code that decides which tenant a request acts for. It is built in step 4, reviewed by a
+fresh session, and every rule below has a test that fails when the rule is removed.
+
+**At the callback, the token from the instance counts only if:**
+
+- the instance to ask was chosen from the request's address through the catalogue, and the token was
+  fetched from that instance alone;
+- it is signed with a key of that instance, fetched from that instance's own key list; a key of
+  another instance does not count, even one that Nitasi also runs;
+- its issuer is exactly that instance's sign-in address. The core compares; it never uses the
+  issuer written in the token to choose whom to trust. (Spring's `JwtIssuerAuthenticationManagerResolver`
+  reads the issuer from the token first, so it is not used.)
+- it is meant for the core's own application in that instance (its audience), and carries the
+  `nonce` the core sent;
+- it is in date, with at most a minute's difference between clocks;
+- it is signed with an algorithm on a short list the core names. A token that says "no signature",
+  or that is signed with a shared secret, is refused.
+
+**The session cookie** holds the tenant's ID, the account's ID in the instance, the instance's
+session ID, when it was made, when it was last re-checked, when it must end, and the refresh token
+the re-check uses. It is encrypted and signed with the core's session key (authenticated
+encryption). It is bound to the one address that issued it, sent only over HTTPS, never to other
+sites, and no script can read it. Two keys are accepted at any time, so the key can be changed
+without signing everyone out.
+
+**For each request, `SignInCheck` answers:**
+
+| The request carries | Answer |
+| --- | --- |
+| No session cookie | `None`: 401, as today |
+| A cookie that does not open with the core's key, has been changed, or has passed its end | `Invalid`: 401 |
+| A good cookie | `Valid(tenant)`, with the tenant written in it. `TenantFromAddress` then binds that tenant only if the address leads to it; otherwise 403 and a security event, as today |
+
+The cookie is never sent to another address, so the comparison in `TenantFromAddress` is a second
+line behind the cookie's own binding to its address. Both stay.
+
+**Who signed in.** The account's ID is offered to modules for the length of the request, the way
+the tenant is. Permissions (P1-04) and the audit log (P1-05) use it. P1-02 keeps no table of users;
+the accounts live in the instance.
+
+**Other clients.** The mobile app and integrations will send a token rather than a cookie. They are
+not part of P1-02; when they come, they are checked by the same rules against the same instance.
+
+## Session life
+
+| Event | What happens |
+| --- | --- |
+| Every 5 minutes of a session's use | On the next request the core re-checks: it uses the refresh token at the tenant's instance, checks the new tokens by the same rules, and seals the cookie again. If the instance refuses, the session ends and the request is answered 401 |
+| 30 minutes without use | The session has ended. The web app sends the person to sign in again, which is quick with a passkey |
+| 12 hours after sign-in | The session has ended, whatever its use |
+| The person signs out | The core clears the cookie and ends the session at the instance too |
+| An account is deactivated or locked, or its session ended at the instance | Refused at the next re-check, so within 5 minutes |
+| The tenant is suspended or closed | Refused on the next request after the core's next reading of the catalogue, so within about a minute, whatever the session ([decision 8](#decisions)) |
+| The instance cannot be reached | No one can sign in, and a session cannot pass its next re-check, so signed-in staff are refused within 5 minutes. The core fails closed. [Known limit](#known-limits) 5 |
+
+Zitadel's own lifetimes are set on each instance by the setup command to match: access and ID
+tokens 5 minutes (Zitadel's default is 12 hours), refresh tokens 30 minutes without use and 12
+hours in all. OpenID Connect back-channel logout, by which the instance would tell the core at once
+that a session ended, is not built: it would need a store of ended sessions, and the 5-minute
+re-check covers it. Two requests of one session that both find a re-check due must not sign the
+person out; step 5 decides how, and shows it with a test.
+
+## Setting up a tenant
+
+`create-tenant` ([tenancy.md, "Creating a tenant"](tenancy.md#creating-a-tenant-step-8)) gains the
+tenant's instance. It talks to Zitadel's System API with a key that only the command holds; the
+running core never holds it.
+
+1. Before writing anything: the checks it already makes, and that the sign-in address is free.
+2. In the catalogue, as today: the tenant as `setting_up`, its addresses, and now the sign-in address
+   that belongs to each address.
+3. **In Zitadel:** the instance, with its sign-in address as its domain; its settings
+   ([below](#settings-of-every-instance)); the core's application in it; the tenant's first
+   administrator, and the one-time invitation link that the command prints ([decision 5](#decisions)).
+   The application's ID goes into the catalogue. The application's key, which Zitadel makes and
+   shows only once, goes into the secrets store under a name that the catalogue records, never the
+   key itself, as for the databases' owner credentials today.
+4. In the tenant's database, as today: its `tenant` row and first facility.
+5. In the catalogue, as today: the tenant becomes `active`.
+
+A tenant still being set up is served nowhere, so a failure part-way leaves nothing open. As today,
+each failure is handled by name: what was made in Zitadel is removed again, and if that fails too the
+message says which instance is left, served by no address, and how to remove it.
+
+`create-development-tenants` gives each of the three synthetic tenants an instance, with made-up
+users whose passwords it makes up and prints; none is written into the repository. The tests make
+their own instances and users in the cell they build, as they make their own tenants today.
+
+The tenant's logo is kept in its instance's branding, with the sign-in pages, and set by the
+command. The core never loads it, so the cost that kept it out of the catalogue's reading in P1-01
+does not arise.
+
+### Settings of every instance
+
+Set by the command, the same for every tenant, from one place in the code:
+
+| Setting | Value |
+| --- | --- |
+| Second factor | Required for every account: passkey, authenticator app (TOTP) or security key, with recovery codes. No codes by SMS or email |
+| Password | At least 12 characters; no forced change |
+| Lockout | After 10 failed password or code attempts; unlocked by Nitasi's command |
+| Lifetimes | As under [Session life](#session-life) |
+| Languages | The tenant's languages from the catalogue, its first as the default |
+| Registration | Off: no one creates their own account |
+| Token exchange | Off |
+| Branding | Nitasi's colours and the tenant's logo |
+| Corporate sign-in | None. Connected for a customer when one asks, in its instance only |
+
+## Zitadel itself
+
+| Part | As decided |
+| --- | --- |
+| What runs | Zitadel and its sign-in pages, two containers at the same version, the newest v4 patch |
+| Its database | Its own, on the catalogue's server ([decision 9](#decisions)); we create the database and its login, then Zitadel's own setup fills it |
+| Its master key | 32 bytes, from the secrets store (P1-30). On a developer machine and in the pipeline, a value marked local-only, as the local database passwords are |
+| What the gateway exposes | For each sign-in address: the sign-in pages and the OpenID Connect paths only. Never the System, Admin or Management APIs. The core reaches what it needs inside the cell |
+| Host names | Zitadel chooses the instance from the request's host, as the core chooses the tenant. The gateway must pass the browser's host on unchanged and drop any `Forwarded` or `X-Forwarded-Host` header a client sent, as [known limit 13](tenancy.md#known-limits) of tenancy.md already requires for the core |
+| Health | Zitadel's own health paths, on the platform's side only |
+| Its events | Sign-ins, failures and second-factor checks are recorded by Zitadel in each instance. P1-02 copies sign-ins and refusals into the core's `sa.nitasi.security` log; the audit log (P1-05) takes them over |
+
+## Known limits
+
+1. **A flaw in Zitadel that reaches the whole installation reaches every tenant's accounts.** An
+   instance for each tenant stops flaws inside one instance; it cannot stop one that reaches the
+   System API. The answers are those under [Choosing the identity server](#choosing-the-identity-server).
+   The core's own check is unaffected: a token still counts only if the instance of the address
+   signed it. But an attacker who controls the installation can make such a token.
+2. **The setup command's System API key reaches every instance.** It is kept in the secrets store,
+   used by the command only, and never held by the running core.
+3. **The session key reaches every tenant.** Whoever holds it could seal a session naming any
+   tenant. Such a cookie is still refused at any address other than its tenant's. The key is kept in
+   the secrets store, held by the core alone, and can be changed without signing everyone out. It
+   joins [known limit 4](tenancy.md#known-limits) of tenancy.md: whoever takes over the core
+   process holds it, and every tenant's application key with it.
+4. **Up to 5 minutes' delay.** An account deactivated, or a session ended at the instance, keeps
+   working until the session's next re-check.
+5. **Zitadel is needed to work.** If it cannot be reached, no one signs in, and signed-in staff are
+   refused within 5 minutes. Zitadel runs with several copies (P1-29), and the hospital's
+   procedures for working without the system (downtime procedures) cover the rest.
+6. **Our copy of the sign-in pages** lags each Zitadel release by the time it takes to bring it up
+   to date, until Zitadel takes the change. A security release of the pages is brought over within
+   the times of [decision 10](#decisions).
+7. **AGPL-3.0**, until a lawyer has confirmed ([decision 11](#decisions)).
+
+## How far it scales and what it costs to replace
+
+| Part | How far it scales | Cost to replace |
+| --- | --- | --- |
+| Zitadel | Instances are rows in one installation, not processes: a new tenant adds no memory. Zitadel's sizing: about 512 MB and under one core per copy, and for its database about one core per 100 requests a second, with 4 cores for the peaks of password checks. Staff sign in a few times a shift, and the re-check is one request per person every 5 minutes, so a cell of a few thousand staff is far below that. Zitadel documents no limit on the number of instances; to be measured (P1-28) | Medium: weeks. The core speaks only standard OpenID Connect. Zitadel's own parts are the setup command's calls and our copy of the sign-in pages. Accounts would move by a new sign-up of each user, because second factors cannot be copied |
+| Sealed cookie sessions | No store, so nothing to scale: any copy of the core opens any cookie. A cookie is limited to about 4 KB, enough for what it holds | Low: days. A store can be put behind `SignInCheck` without changing the rest |
+
+## Tests that prove it
+
+- **The check of a sign-in, without a network** (step 4): tokens made in the test with keys of the
+  test's own, against each rule: another instance's key, an issuer that differs by one character or
+  a final slash, another audience, a missing or wrong `nonce`, out of date, "no signature", a shared
+  secret, an altered payload. A cookie altered, cut short, sealed with an old key no longer accepted,
+  past its end. Each rule is removed in turn to see a test fail.
+- **Against a real Zitadel** (steps 3 to 6), on a developer machine and in the pipeline: a full
+  sign-in through the instance's own pages; a token of clinic A's instance sent to the callback of
+  clinic B's address; clinic A's cookie sent to clinic B's address and to the hospital's; an account
+  deactivated during a session; a session ended at the instance; a tenant suspended during a
+  session; the instance stopped during a session.
+- **The P1-01 tests with real sign-in** (step 6): `testSignIn`, `INVALID_TEST_SIGN_IN` and
+  `TestSignInConfiguration` go, and `EndToEndIsolationIT`, `TenantFromAddressIT` and every
+  `@WithTwoTenants` test sign in for real, through the same setup that each module's tests use.
+- **The setup command** (step 3): every failure part-way leaves no instance served and no tenant
+  open, as `CreateTenantIT` shows for the catalogue and the database today. Each instance has the
+  settings of the table above, read back from Zitadel.
+- **The screens** (steps 7 and 8): in Arabic and in English; right to left in Arabic.
+
+## Build order
+
+Each step is one pull request with its own tests. Until step 5, the core answers "no sign-in" to
+every request as it does today, so no step leaves it less safe. Steps 7 and 8 can run alongside
+steps 5 and 6.
+
+| Step | What it delivers | Needs | Model, effort |
+| --- | --- | --- | --- |
+| 1 | Zitadel and its sign-in pages replace Keycloak on developer machines and in the pipeline, with Zitadel's own database and a local-only master key | | Opus 5.5, medium |
+| 2 | The catalogue keeps each address's sign-in address and the core's application ID there; the core reads them with the catalogue | 1 | Opus 5.5, high |
+| 3 | `create-tenant` creates the tenant's instance, its settings, the core's application and the first administrator's invitation; synthetic tenants get instances and made-up users | 2 | Opus 5.5, high |
+| 4 | The check of a sign-in and the sealed session, not yet in use. Reviewed by a fresh session | 2 | Fable 5.2, extra high |
+| 5 | Sign-in and sign-out at the core, the re-check, and the account's ID for modules. The real `SignInCheck` replaces `NoSignInYet`: from here the core serves tenant data. Reviewed by a fresh session | 3, 4 | Opus 5.5, high |
+| 6 | The pretend sign-in of the tests goes; every test signs in for real; new attempts across tenants with real sessions | 5 | Opus 5.5, high |
+| 7 | The web app's sign-in journey: the customer's name, sign in, back signed in, sign out, session ended. In Arabic and English | 5 | Opus 5.5, medium |
+| 8 | Zitadel's sign-in pages right to left in Arabic, in Nitasi's colours, and the change offered back to Zitadel | 3 | Sonnet 5.5, medium |
+
+As in P1-01, each guard that a step adds is broken on purpose, one at a time, to see a test fail,
+and the pull request lists what failed for each.
+
+## Not part of P1-02
+
+- Permissions inside a tenant, emergency access, and support access by Nitasi staff (P1-04).
+- The audit log (P1-05). Until it exists, sign-ins and refusals go to the `sa.nitasi.security` log.
+- The app shell: navigation, layout, and choosing the working facility after sign-in (P1-21).
+- Screens for managing users (P1-04, P6-10). Until then, Nitasi's own command.
+- A command to suspend a tenant. Whichever task builds it also blocks the tenant's instance.
+- Connecting a customer's own corporate sign-in. The design allows it, in that customer's instance
+  only; it is built when the first customer asks.
+- Patients signing in, and the mobile app.
+- OpenID Connect back-channel logout ([Session life](#session-life)).
+
+## What P1-02 needs from other tasks
+
+- **Hosting (P1-29):** the sign-in addresses and their certificates; Zitadel's database on the
+  catalogue's server; Zitadel with several copies; a gateway that passes the host on unchanged,
+  drops client `Forwarded` and `X-Forwarded-Host` headers, and exposes only the sign-in paths of
+  Zitadel.
+- **Secrets store (P1-30):** Zitadel's master key, the setup command's System API key, the session
+  key, and for each tenant the key with which the core proves itself to that tenant's instance,
+  written there by the setup command.
+- **A domain (P0-12):** `nitasi.sa`, under which the addresses and sign-in addresses live.
+
+Until these exist, P1-02 is complete and tested on developer machines and in the pipeline, but not
+in production.

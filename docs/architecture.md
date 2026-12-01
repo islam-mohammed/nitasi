@@ -28,6 +28,10 @@ This page is the short version for anyone working in the code.
   command that creates a customer, and tests that try to cross from one customer to another,
   from the web address down to the database. The database tests of each new module are written
   over the same setup of two clinics and a hospital (`@WithTwoTenants`).
+- **Sign-in.** Designed in [sign-in.md](sign-in.md) (P1-02, not built yet). Each customer has its
+  own instance of a self-hosted Zitadel, chosen by the owner on 1 December 2026 in place of
+  Keycloak. The core accepts only a sign-in that the instance of the request's address signed, and
+  keeps the session itself, in a sealed cookie.
 
 ## Technology
 
@@ -40,7 +44,7 @@ This page is the short version for anyone working in the code.
 | Web | React and TypeScript, styled with Tailwind CSS, right-to-left first |
 | Mobile | React Native |
 | AI services | Python, behind a single AI gateway |
-| Sign-in and access | Keycloak and a policy engine |
+| Sign-in and access | Zitadel, self-hosted, and a policy engine |
 | Running it | Kubernetes, Helm, Argo CD, OpenTofu, OpenTelemetry |
 
 ## Rules the code must keep
