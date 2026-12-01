@@ -57,7 +57,7 @@ Decided by the owner on 29 November 2026.
 | An account belongs to one tenant. A doctor who works for two unrelated customers has two accounts | A shared account spans two customers, so neither could choose it alone. It would need one sign-in system across customers, and a stolen account would then reach several of them |
 
 An account works in every facility of its own tenant. A customer's own corporate sign-in can be
-connected to its tenant; that is designed in P1-02.
+connected to its tenant; that is designed in P1-02 ([sign-in.md](sign-in.md)).
 
 **Chosen by each customer at setup:**
 
@@ -152,7 +152,8 @@ request to the core's public port, and it is the only place on the web side that
   and English and its languages, from the catalogue, with no tenant bound, so no tenant database
   can be read. Any other path or method, or the same path written differently, needs a sign-in.
   The logo is not read into the core with the rest of the catalogue: at up to 256 KiB for each
-  tenant it would cost too much memory. It comes with the sign-in page (P1-02).
+  tenant it would cost too much memory. It is kept with the sign-in pages, in the tenant's Zitadel
+  instance (P1-02, [sign-in.md](sign-in.md)).
 - **The place where sign-in plugs in** is `SignInCheck`, public in the `tenancy` module. For each
   request it answers no sign-in, a sign-in that is not valid, or a valid one that names one
   tenant. Until P1-02 replaces it, the core's own answer is "no sign-in" for every request.
@@ -731,7 +732,7 @@ binding, never from the request.** Each task below applies it.
 | Files | The path starts with the tenant. A download link is issued only after a database check | P1-18 |
 | Search | See "Indexes" above. A separate search engine must keep tenants apart too | P1-20 |
 | Audit log | Each entry carries the tenant and is kept in that tenant's database | P1-05 |
-| Sign-in | A token names exactly one tenant. How Keycloak is laid out to guarantee that | P1-02 |
+| Sign-in | A token names exactly one tenant. Each tenant has its own Zitadel instance, and the core accepts only a token that the instance of the request's address signed ([sign-in.md](sign-in.md)) | P1-02 |
 | Logs and traces | The tenant's ID on every line and span. Never patient data | P1-34 |
 | Backups | A dedicated database's backups are its own. A shared database is backed up as a whole. A dump needs its own role, because the owner's is refused | P1-33 |
 | Satellite services | Each message to the integration hub, AI gateway, real-time, analytics or imaging service carries the tenant, and each service keeps tenants apart in its own store | With each service |
