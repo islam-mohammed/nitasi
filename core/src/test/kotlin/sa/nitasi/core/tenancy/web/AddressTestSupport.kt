@@ -41,6 +41,15 @@ internal class WhoAmIController(private val jdbc: JdbcTemplate, private val tran
 }
 
 /**
+ * The header line that signs a test's request in as [tenant], for the stand-in below. Tests take
+ * it from here, so that the day sign-in exists (P1-02) this is the one place that changes.
+ */
+internal fun testSignIn(tenant: TenantId): String = "Authorization: Test $tenant"
+
+/** The header line of a sign-in that the stand-in finds not valid. */
+internal const val INVALID_TEST_SIGN_IN = "Authorization: Test bad"
+
+/**
  * A stand-in for sign-in (P1-02): `Authorization: Test <tenant ID>` is a valid sign-in for that
  * tenant, and `Authorization: Test bad` one that is not valid. Nothing like it is in the core.
  */

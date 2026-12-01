@@ -109,6 +109,25 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
   login to make something work, and never weaken that check to get a database served.
 - Tests that need a database carry `@Tag("integration")`. Everything else must run with no
   database and no network.
+- A new module's tests that reach its tables through its Spring beans carry `@WithTwoTenants`,
+  which brings that tag, and run over the two-tenant setup (`TwoTenantCell`; `docs/tenancy.md`,
+  "Tests that prove it"): two synthetic clinics in a shared database and a synthetic hospital in
+  a dedicated one. Copy `OrganisationInTheApplicationIT`. The older tests of the tenancy and
+  organisation modules keep their own cells.
+  - For each kind of record that a module keeps, write one as a clinic and show with
+    `assertSeenOnlyBy` that only that clinic finds it. Only the other clinic shares its database,
+    so a record of the hospital shows nothing.
+  - For each table that a module adds, give both clinics a row and call
+    `assertEachClinicReadsOnlyItsOwnRows`. It looks past the module's own filter at what the
+    table's policy does by itself.
+  - `EndToEndIsolationIT` tries every table that has a `tenant_id` column, and fails until each
+    of its tenants holds a row in a new one. Add that row where the class builds its cell.
+  - The cell is shared by the whole run. Give what a test writes a code or name of its own, and
+    count no rows that the test did not write. Never suspend a tenant, plant a fault, or change
+    or switch off a tenant's first facility (`MAIN`); a test that needs that builds a
+    `TwoTenantCell` of its own.
+  - Put no `@ActiveProfiles`, `@TestPropertySource` or `@DynamicPropertySource` on such a class.
+    The first drops the stand-in for sign-in; the others start a second core.
 - Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
   never in a core module.
 

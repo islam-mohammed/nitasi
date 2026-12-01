@@ -94,7 +94,7 @@ internal class TenantFromAddressIT(
 
     private fun get(host: String?, path: String, vararg headers: String) = RawHttp.get(port, host, path, *headers)
 
-    private fun signedInAs(tenant: TenantId) = "Authorization: Test $tenant"
+    private fun signedInAs(tenant: TenantId) = testSignIn(tenant)
 
     private fun whoAmI(host: String, tenant: TenantId, vararg headers: String) =
         get(host, "/api/test/who-am-i", signedInAs(tenant), *headers)
@@ -183,7 +183,7 @@ internal class TenantFromAddressIT(
 
     @Test
     fun `a sign-in that is not valid is refused`() {
-        assertRefused(get(CLINIC_A, "/api/test/who-am-i", "Authorization: Test bad"), 401, "sign_in_required")
+        assertRefused(get(CLINIC_A, "/api/test/who-am-i", INVALID_TEST_SIGN_IN), 401, "sign_in_required")
     }
 
     @Test

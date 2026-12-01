@@ -1,6 +1,6 @@
 # Tenancy: keeping customers apart
 
-**Status: design, 29 November 2026. Steps 1 to 8 of 9 are built; see [Build order](#build-order).**
+**Status: design, 29 November 2026. All nine steps are built; see [Build order](#build-order).**
 Task P1-01.
 The owner settled the open points on 29 November 2026. They are recorded under
 [What is fixed and what each customer chooses](#what-is-fixed-and-what-each-customer-chooses).
@@ -400,8 +400,8 @@ connection that is not cleared, and that the routing stops it.
 ### Tried on PostgreSQL 18.7
 
 Run on the local development database on 29 November 2026, in scratch databases that were removed
-afterwards. A second, independent session repeated and extended the tests. The code steps turn
-each line into a permanent test.
+afterwards. A second, independent session repeated and extended the tests. Each line is now a
+permanent test; the tests are named under each table.
 
 **What holds:**
 
@@ -418,6 +418,14 @@ each line into a permanent test.
 | Owner, security forced: read or change rows with no tenant; `row_security = off`; a dump | All fail. With the tenant set, the owner sees that tenant only |
 | A second policy that names the relay's role (T7) | The relay reads all; the core's role still sees its tenant only |
 | Lookup by equality with the policy in place | Uses the index that starts with the tenant ID |
+
+Each line is a test in `TablePatternIT`, as the core's own login unless the line names another
+role. The tests use the real tables where those serve. Where the real tables have no partition,
+no second policy and no text to search, the test makes a table of the pattern for itself. Two
+things differ from what was tried by hand. No real dump is run: the test asks for what a dump
+asks for, `row_security = off`. And the test of the index asks for the plan with whole-table
+scans switched off, so that it shows what PostgreSQL can do and not what it finds cheapest on a
+small table.
 
 **What leaks when a rule is broken:**
 
@@ -443,6 +451,16 @@ each line into a permanent test.
 
 The large object, cascade and inheritance lines were found by the independent review of step 2 and
 tried on 30 November 2026.
+
+Each line is a test in `WhatLeaksWhenARuleIsBrokenIT`, named by its rule. The test breaks the rule
+in a scratch database, shows the leak, and shows that the check which guards the rule names the
+break: the structure rules, or the check of the core's login. Two lines are kept elsewhere: R7 in
+`RoutingIT`, and the indexes in `TablePatternIT`, which compares the plans for a table with and
+without the policy, again with whole-table scans switched off. The test of the cascade line has
+two triggers, found on 1 December 2026 to differ: the one that runs before each row is deleted
+runs as the owner with the policy off and changes the other tenant's rows; the one that runs
+after the delete runs under the policy and changes only its own tenant's. The rule does not
+depend on which kind a trigger is.
 
 The core's role can set a different tenant by itself. That is how the design works, and it is the
 reason for [Known limits](#known-limits) 2 and 3.
@@ -746,7 +764,9 @@ P1-01.
    choosing as the core could therefore choose another tenant in the same database. In a dedicated
    database the damage stops at that customer. In a shared database it reaches every customer in it.
    The defences are queries that always pass values as parameters, the code analysis that already
-   blocks merges, the security review (P6-05) and the penetration test.
+   blocks merges, the security review (P6-05) and the penetration test. `EndToEndIsolationIT`
+   keeps both halves on record: from a clinic's address such SQL reads the other clinic of its
+   database, and from the hospital's address it reads nobody else.
 4. **The core holds every database's login.** Whoever takes over the core process reaches them
    all. Running one core for each hospital would remove this. It is not built, but the design
    allows it: an on-premise installation is exactly that.
@@ -848,40 +868,96 @@ with a reason, are in `TenantDatabaseExceptions`. `TablePatternIT` shows
 the pattern at work on the real tables, with two synthetic clinics in one database.
 
 **Isolation tests**, against a shared database with two synthetic tenants and a dedicated database
-with a third, always as the core's own role:
+with a third, always as the core's own role. Each line of the list is tested where its barrier is.
+Step 9 then tries each one that a request can reach again from the web address inwards.
 
-- Each line of the two tables under [Tried on PostgreSQL 18.7](#tried-on-postgresql-187).
-- No tenant bound: no connection.
-- A second binding while one is in force: refused.
-- Work handed to another thread: no tenant, so no connection.
-- One connection reused by two tenants in turn: the second finds nothing of the first.
-- Many requests at once for different tenants: each sees only its own rows.
-- A dedicated tenant deliberately routed to another's database: reads find nothing, writes are
-  refused.
-- Unknown address, token for another tenant, suspended tenant: refused as in the table above.
-  Built in step 7: `TenantFromAddressIT` sends requests by hand, with the host names, headers and
-  request lines that a gateway or an attacker could send, to the whole core over a scratch cell.
-  `TenantFromAddressBeforeSignInIT` shows that the core as built answers no tenant data at any
-  address until sign-in exists.
-- A tenant created by the command: `CreateTenantIT`, over a scratch cell, shows what it writes
-  in the catalogue and in the tenant's database, that the core serves the new tenant from its
-  next reading and sees only its own rows, that the first facility's event has the shape of the
-  module's own, and what each failure leaves behind (step 8).
-- A role that breaks R2, R4 or R5: the core refuses the database.
+| What is tested | Where the barrier is | From the web address inwards |
+| --- | --- | --- |
+| Each line of the two tables under [Tried on PostgreSQL 18.7](#tried-on-postgresql-187) | `TablePatternIT` for what holds, `WhatLeaksWhenARuleIsBrokenIT` for what leaks | For what a request can try: SQL of the test's choosing, run as each tenant through its address against the others. The leaks need a broken database, so they are shown in a scratch one only |
+| No tenant bound: no connection | `RoutingIT`, `OrganisationIT` | Before sign-in, and in work that no request started |
+| A second binding while one is in force: refused | `TenantBindingTest` | Tried inside a signed-in request |
+| Work handed to another thread: no tenant, so no connection | `TenantBindingTest`, `RoutingIT` | A request hands its work to a platform thread, a virtual thread and the shared pool |
+| One connection reused by two tenants in turn: the second finds nothing of the first | `RoutingIT` | One clinic leaves a session setting, an open cursor, a prepared statement and a lock; the other is given the same connection |
+| Many requests at once for different tenants: each sees only its own rows | `RoutingIT`, `TenantFromAddressIT` | 120 requests for three tenants write and read, twelve at a time; the rows are then read in the databases themselves |
+| A dedicated tenant deliberately routed to another's database: reads find nothing, writes are refused | `RoutingIT` | The hospital sent to the clinics' database, and a clinic listed in a database that does not hold it |
+| Unknown address, token for another tenant, suspended tenant: refused as in the table above | `TenantFromAddressIT`, `TenantFromAddressBeforeSignInIT` | Each refusal reaches no code and writes nothing |
+| A tenant created by the command | `CreateTenantIT` | Every tenant that is served is made by the command, one of them while the core runs |
+| A role that breaks R2, R4 or R5: the core refuses the database | `DatabaseRoleCheckIT`, `RoutingIT` | A hospital behind a login with a preset tenant is answered 503 until the login is put right |
 
-Step 5 already proves the lines about connections, in `RoutingIT` and `RoutingUnderFaultsIT`:
-against a scratch catalogue, a shared database with two synthetic clinics and a dedicated one with
-a synthetic hospital, through the same `DataSource` and transaction manager that module code
-uses. The second adds what goes wrong around the routing, with a proxy that makes a database
-stop answering. Each guard that the pull request lists was also broken on purpose in the code,
-to see a test fail. Step 9 runs the whole list from the web address inwards.
+`RoutingIT` and `RoutingUnderFaultsIT` (step 5) work against a scratch catalogue, a shared database
+with two synthetic clinics and a dedicated one with a synthetic hospital, through the same
+`DataSource` and transaction manager that module code uses. The second adds what goes wrong around
+the routing, with a proxy that makes a database stop answering. `TenantFromAddressIT` (step 7)
+sends requests by hand, with the host names, headers and request lines that a gateway or an
+attacker could send. `CreateTenantIT` (step 8) shows what the command writes and what each
+failure leaves behind.
 
-Other modules reuse the same two-tenant setup, so each module's own tests run under two tenants.
+**From the web address inwards (step 9).** `EndToEndIsolationIT` starts the whole core over a cell
+that the real migrations and the real command built. Every request goes the way a user's request
+goes: to the core's own port with the customer's address as its host name, past the check at the
+door, through the binding and the routing, as the core's own login, to tables that PostgreSQL
+guards. Sign-in is a stand-in until P1-02; nothing else is.
+
+- The core has no screens yet, so the test adds a few addresses of its own (`IsolationProbes`).
+  Some call the organisation module as a screen will. The others stand for code that forgets the
+  tenant or means harm: SQL of the test's choosing run as the bound tenant, work handed to
+  another thread, and a second binding.
+- The attempts with SQL read every table that has a `tenant_id` column, as the database itself
+  lists them. A table that a later module adds is tried with no change to the test, and the test
+  fails until each tenant holds a row in that table: an empty table would show nothing.
+- After each test that writes, the databases are read as the superuser, past every barrier, to
+  see what is really there.
+- One test keeps [known limit](#known-limits) 3 on record: SQL of an attacker's choosing, run as
+  the core, reads the other clinic of a shared database, and nobody from a dedicated one.
+- Step 7 tests these on a cell of its own, and step 9 does not repeat them: headers that name
+  another host or tenant on a signed-in request, and a tenant that is closed.
+
+**Each guard was shown to be caught.** For every step, each guard that its pull request lists was
+broken on purpose in the code, one at a time, to see a test fail. Step 9 did the same to the
+merged code under the new tests, and its pull request lists what failed for each: the checks at
+the door, the binding, the refusal of a statement outside a transaction, the clearing of
+connections, the check of the core's login, the routing, the policy of each of the four tables,
+the facility table's key to the tenant table, three rights that the core must not hold, and two
+of the checks that name a broken rule. This shows that each
+of those guards has a test that notices its loss. It does not show that every single test can
+fail: most of the attempts that are refused for a right which the core's login lacks can fail
+only if a migration, or the setup of the roles, grants that right. With the module's own tenant
+filter removed and nothing else, no test fails: the policy still keeps the tenants apart, which
+is what the second barrier is for.
+
+**The two-tenant setup (step 9)** is what the database tests of each new module run over, so that
+each module is tested with more than one customer present. `TwoTenantCell` is a throwaway cell
+with two synthetic clinics in a shared database and a synthetic hospital in a dedicated one. The
+real migrations build its databases, and the real command creates each tenant, so each has its web
+address and a first facility.
+
+- A module's test class carries `@WithTwoTenants` and asks Spring for the `TwoTenantCell`. The
+  whole core is started over one cell that all such tests of a run share. A class with a cell and
+  a core of its own took between 10 and 40 seconds for them on a developer machine, by how busy
+  the machine was; the second class on the shared setup started in under a second.
+- `tenants.clinicA.bound { ... }` runs code as that tenant.
+- `tenants.assertSeenOnlyBy(clinic) { ... }` is the check of each kind of record, through the
+  module's own lookup: its own clinic finds it, the other clinic and the hospital do not, and
+  with no tenant bound the lookup is refused. The record is written as a clinic, because only the
+  other clinic shares its database; the check refuses the hospital. It passes while either
+  barrier holds, the module's own filter or the table's policy.
+- `tenants.assertEachClinicReadsOnlyItsOwnRows(table, ...)` is the check of each table, past the
+  module's filter: each clinic reads the whole table with no filter and must be shown its own
+  rows only. Both clinics must hold a row first, or the check fails.
+- `tenants.web(port)` sends a request to a tenant's address, signed in through the stand-in.
+- The cell is shared, so a test gives what it writes a code or name of its own, counts no rows
+  that it did not write, and never changes the cell itself, the tenants' first facilities
+  included. A test that suspends a tenant, plants a fault or adds a database builds a
+  `TwoTenantCell` of its own, as `EndToEndIsolationIT` does.
+- `OrganisationInTheApplicationIT` is the first module test written on it, and the one to copy.
+  `TwoTenantsSetupIT` tests the setup itself: that each check fails when it should.
+- The older tests of the tenancy and organisation modules keep their own cells (`ScratchCell`):
+  they plant faults, or test a part without the whole core.
 
 ## Build order
 
-Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. Steps 1
-to 8 are built.
+Each step is one pull request with its own tests. P1-01 is done when step 9 has merged. All nine
+steps are built.
 
 | Step | What it delivers |
 | --- | --- |
