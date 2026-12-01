@@ -70,7 +70,7 @@ cd web
 npm ci
 npm run lint && npm run typecheck && npm test && npm run build
 
-# Local services (PostgreSQL, Kafka, Keycloak, Temporal, S3 storage)
+# Local services (PostgreSQL, Kafka, Zitadel, Temporal, S3 storage)
 docker compose up -d --wait
 ```
 

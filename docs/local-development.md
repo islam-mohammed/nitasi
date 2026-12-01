@@ -11,12 +11,28 @@ provider, and every piece of data is synthetic.
 | --- | --- | --- | --- |
 | PostgreSQL 18 | Main database | `localhost:5432` | `postgres:5432` |
 | Apache Kafka 4.4 | Event log fed by the outbox | `localhost:9092` | `kafka:19092` |
-| Keycloak 26.8 | Sign-in | http://localhost:8180 | http://keycloak:8080 |
+| Zitadel 4.21, with its sign-in pages | Sign-in ([sign-in.md](sign-in.md)) | http://login.nitasi.localhost:8180 | See below |
 | Temporal (dev server) | Long-running workflows | `localhost:7233`, UI http://localhost:8233 | `temporal:7233` |
 | SeaweedFS 4.55 | S3-compatible file storage | http://localhost:8333 | http://s3:8333 |
 
 Local user names and passwords are in `compose.yaml`. They are for a laptop only and are not
 secrets. Temporal's dev server keeps its state in memory, so it starts empty after a restart.
+
+**Sign-in.** Zitadel runs as four containers: Zitadel itself, its sign-in pages, a small proxy
+(Caddy) in front of both on port 8180, and Zitadel's own PostgreSQL, kept apart from the tenant
+databases. Zitadel chooses the instance from the host the browser asked for, so it is always
+reached by name, never as `localhost`:
+
+- http://login.nitasi.localhost:8180 is Nitasi's own instance, where Nitasi's staff set Zitadel
+  up (user `admin`, password in `compose.yaml`). Browsers resolve every `*.localhost` name to the
+  machine itself.
+- Each tenant gets an instance of its own at a sign-in address under `login.nitasi.localhost`
+  once `create-tenant` makes them (P1-02 step 3).
+- From inside the dev container these addresses do not lead to the proxy yet. How the core
+  reaches Zitadel is settled with sign-in at the core (P1-02 step 5).
+- Zitadel's master key in `compose.yaml` is a local-only value, agreed by the owner on
+  2 December 2026. It cannot be changed once Zitadel has started with it. To start again from
+  nothing, `docker compose down -v` deletes Zitadel's data along with the rest.
 
 ## Editor: VS Code
 
@@ -196,7 +212,8 @@ cost to replace.
 | Dev container (open specification, containers.dev) | One development environment on every operating system | Not a production concern; one container per developer | Low: it is a JSON file and a compose file. Without it, developers install Java, Node and Docker themselves |
 | SeaweedFS | Local S3-compatible storage, standing in for the cloud provider's object storage | Built to scale to billions of files, far beyond local needs | Low: the core speaks only the S3 protocol, so any S3-compatible store replaces it by changing an endpoint |
 | Temporal dev server | Local stand-in for the Temporal cluster | One process, in memory; development only | None for the application: the same client code talks to a full cluster |
-| Keycloak in development mode | Local stand-in for the production identity server | Development mode is single-node with an in-memory database | None for the application: production runs the same Keycloak in production mode |
+| Zitadel 4.21 and its sign-in pages | The identity server, chosen by the owner on 1 December 2026 ([sign-in.md](sign-in.md)) | See [sign-in.md, "How far it scales"](sign-in.md#how-far-it-scales-and-what-it-costs-to-replace). Locally, one copy of each | Medium, weeks: see the same section |
+| Caddy 2.11 | The local proxy in front of Zitadel, standing in for the cell's gateway (P1-29). It routes the sign-in pages, speaks HTTP/2 without TLS to Zitadel, keeps the host, and drops the headers with which a client could choose the instance | One process; development and pipeline only | Low: one file (`local/sign-in-proxy.Caddyfile`). Any reverse proxy that speaks h2c can replace it |
 
 MinIO, the usual local S3 store, stopped publishing community images in October 2025, which
 is why SeaweedFS is used here.

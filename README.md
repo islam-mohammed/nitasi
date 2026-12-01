@@ -56,7 +56,7 @@ The same setup works in GitHub Codespaces, in a browser.
 You need Java 25, Node.js 26 and Docker.
 
 ```sh
-# 1. Start the local services (PostgreSQL, Kafka, Keycloak, Temporal, file storage)
+# 1. Start the local services (PostgreSQL, Kafka, Zitadel, Temporal, file storage)
 docker compose up -d --wait
 
 # 2. Migrate the local databases, then run the core service. It serves tenants on port 8080 and

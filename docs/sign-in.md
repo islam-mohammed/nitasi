@@ -237,7 +237,7 @@ Set by the command, the same for every tenant, from one place in the code:
 | Its database | Its own, on the catalogue's server ([decision 9](#decisions)); we create the database and its login, then Zitadel's own setup fills it |
 | Its master key | 32 bytes, from the secrets store (P1-30). On a developer machine and in the pipeline, a value marked local-only, as the local database passwords are |
 | What the gateway exposes | For each sign-in address: the sign-in pages and the OpenID Connect paths only. Never the System, Admin or Management APIs. The core reaches what it needs inside the cell |
-| Host names | Zitadel chooses the instance from the request's host, as the core chooses the tenant. The gateway must pass the browser's host on unchanged and drop any `Forwarded` or `X-Forwarded-Host` header a client sent, as [known limit 13](tenancy.md#known-limits) of tenancy.md already requires for the core |
+| Host names | Zitadel chooses the instance from the request's host, as the core chooses the tenant. The gateway must pass the browser's host on unchanged and drop any `Forwarded` or `X-Forwarded-Host` header a client sent, as [known limit 13](tenancy.md#known-limits) of tenancy.md already requires for the core. Zitadel's sign-in pages go further: they take the instance from `X-Zitadel-Instance-Host` or `X-Zitadel-Forward-Host` before the host itself (`apps/login/src/lib/server/host.ts` at v4.21.0), so the gateway drops every `X-Zitadel-` header a client sent as well. Found in step 1; the local proxy does the same |
 | Health | Zitadel's own health paths, on the platform's side only |
 | Its events | Sign-ins, failures and second-factor checks are recorded by Zitadel in each instance. P1-02 copies sign-ins and refusals into the core's `sa.nitasi.security` log; the audit log (P1-05) takes them over |
 
@@ -328,8 +328,8 @@ and the pull request lists what failed for each.
 
 - **Hosting (P1-29):** the sign-in addresses and their certificates; Zitadel's database on the
   catalogue's server; Zitadel with several copies; a gateway that passes the host on unchanged,
-  drops client `Forwarded` and `X-Forwarded-Host` headers, and exposes only the sign-in paths of
-  Zitadel.
+  drops client `Forwarded`, `X-Forwarded-Host` and `X-Zitadel-` headers, and exposes only the
+  sign-in paths of Zitadel.
 - **Secrets store (P1-30):** Zitadel's master key, the setup command's System API key, the session
   key, and for each tenant the key with which the core proves itself to that tenant's instance,
   written there by the setup command.

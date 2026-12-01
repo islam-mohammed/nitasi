@@ -12,7 +12,6 @@ services:
       # Inside the container the services are reached by name, not localhost.
       NITASI_DB_HOST: postgres
       NITASI_KAFKA_BOOTSTRAP: kafka:19092
-      NITASI_KEYCLOAK_URL: http://keycloak:8080
       NITASI_TEMPORAL_ADDRESS: temporal:7233
       NITASI_S3_ENDPOINT: http://s3:8333
     depends_on:
