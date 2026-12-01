@@ -82,9 +82,9 @@ SPRING_PROFILES_ACTIVE=local ./gradlew bootRun  # reads the catalogue, then each
 **The databases come from the catalogue.** The step migrates the catalogue, reads the list of
 databases from it, and migrates each one, as the owner role that the catalogue names for it. It
 inspects each database before it changes it, and stops if one breaks the rules in
-[tenancy.md](tenancy.md). Until step 8 of P1-01 can create tenants, `-Plocal` first runs
-`./gradlew registerDevelopmentDatabases`, which adds the two local databases to the catalogue if
-they are not there. It never changes or removes a row.
+[tenancy.md](tenancy.md). `-Plocal` first runs `./gradlew registerDevelopmentDatabases`, which adds
+the two local databases to the catalogue if they are not there. It never changes or removes a row.
+Making a database and registering it in production belongs to the hosting (P1-29).
 
 The settings the step reads, all set by `-Plocal`:
 
@@ -92,16 +92,35 @@ The settings the step reads, all set by `-Plocal`:
 | --- | --- |
 | `NITASI_MIGRATE_CATALOGUE_URL`, `_USER`, `_PASSWORD` | The catalogue and its owner role |
 | `NITASI_CREDENTIAL_LOCAL_OWNER_USER`, `_PASSWORD` | The owner role of every tenant database. `local/owner` is the credential name that the catalogue holds; the variables are its name in capitals, with every other character an underscore |
-| `NITASI_REGISTER_DATABASES`, `NITASI_REGISTER_DB_HOST` | Only for `registerDevelopmentDatabases`: which databases to add, and where they are |
+| `NITASI_REGISTER_DATABASES`, `NITASI_REGISTER_DB_HOST` | Only for `registerDevelopmentDatabases` and `createDevelopmentTenants`: which databases to add, and where they are |
+| `NITASI_TENANT_BASE_DOMAIN` | The domain under which every tenant has an address, such as `nitasi.sa`. `-Plocal` sets `nitasi.localhost`, which a browser resolves to your own machine |
 | `NITASI_MIGRATE_ALLOW_NO_DATABASES` | `true` lets a catalogue that lists no database pass. For a new cell; not set here |
+
+### Development tenants
+
+The local catalogue starts with databases and no customers. Three synthetic ones, with made-up
+names, are made by:
+
+```sh
+cd core
+./gradlew createDevelopmentTenants -Plocal   # migrates first, then creates what is missing
+```
+
+`demo-clinic-a` and `demo-clinic-b` go into the shared database and `demo-hospital-c` into the
+dedicated one, each with a first facility `MAIN`. Their addresses are
+`demo-clinic-a.nitasi.localhost`, `demo-clinic-b.nitasi.localhost` and
+`demo-hospital-c.nitasi.localhost`. A tenant that exists is left alone, so the task can be run again.
+A real customer is created with `create-tenant` ([tenancy.md](tenancy.md#creating-a-tenant-step-8)).
+Until sign-in exists (P1-02), every address answers its sign-in page and nothing else.
 
 ### The core and its databases
 
 The core has no database of its own in its settings. It reads the catalogue, and connects to each
 database that the catalogue lists as the core's own login there
 ([tenancy.md](tenancy.md#the-routing-as-built-step-5)). Module code gets a connection only with a
-tenant bound and only inside a transaction. The local catalogue lists no tenant until step 8 of
-P1-01 adds synthetic ones, so a local core starts, reports ready and serves no tenant data yet.
+tenant bound and only inside a transaction. The local catalogue lists no tenant until you create the
+synthetic ones ([above](#development-tenants)), so a local core starts, reports ready and serves no
+tenant data until then.
 
 The settings the core reads. The `local` profile sets them for `bootRun`, and `-Plocal` for the
 tests:

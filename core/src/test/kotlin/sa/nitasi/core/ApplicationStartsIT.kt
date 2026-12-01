@@ -30,8 +30,8 @@ import javax.sql.DataSource
  * real catalogue, which lists the two development databases. The databases were migrated
  * beforehand by the separate migration step, which `integrationTest` runs first.
  *
- * The development catalogue lists no tenant yet (step 8 of P1-01 adds synthetic ones), so this
- * shows the start, the health and the refusals. `RoutingInTheApplicationIT` starts the core
+ * `integrationTest` makes no tenant in the development catalogue (`createDevelopmentTenants` does,
+ * when a developer asks for them), so this shows the start, the health and the refusals. `RoutingInTheApplicationIT` starts the core
  * over a scratch cell that has tenants.
  */
 @Tag("integration")

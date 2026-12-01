@@ -3,7 +3,9 @@ package sa.nitasi.migrate
 import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.SingleConnectionDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /*
@@ -53,6 +55,19 @@ object Register {
             name = row.getString("database_name"),
             ownerCredentialName = row.getString("owner_credential_name"),
         )
+    }
+
+    /**
+     * One connection, closed afterwards, and [work] in one transaction on it: all of it is saved,
+     * or none of it. For the command that creates a tenant, which writes as the owner role.
+     */
+    fun <T : Any> inTransaction(url: String, user: String, password: String, work: (JdbcTemplate) -> T): T {
+        val source = SingleConnectionDataSource(url, user, password, true)
+        try {
+            return TransactionTemplate(DataSourceTransactionManager(source)).execute { work(JdbcTemplate(source)) }!!
+        } finally {
+            source.destroy()
+        }
     }
 
     /** One connection, closed afterwards. */

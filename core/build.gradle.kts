@@ -100,6 +100,8 @@ val localDatabases: Map<String, String> = run {
         // Which databases `registerDevelopmentDatabases` puts in the register, and where they are.
         "NITASI_REGISTER_DATABASES" to "shared:nitasi_shared_01,dedicated:nitasi_dedicated_01",
         "NITASI_REGISTER_DB_HOST" to host,
+        // The domain under which every development tenant has an address (docs/local-development.md).
+        "NITASI_TENANT_BASE_DOMAIN" to "nitasi.localhost",
         "NITASI_TEST_ADMIN_DB_URL" to "jdbc:postgresql://$host:5432/nitasi",
         "NITASI_TEST_ADMIN_DB_USER" to "nitasi",
         "NITASI_TEST_ADMIN_DB_PASSWORD" to password,
@@ -108,7 +110,8 @@ val localDatabases: Map<String, String> = run {
 val useLocalDatabases = providers.gradleProperty("local").isPresent
 
 // Puts the local databases in the catalogue's register, which the migration step reads. For a
-// developer machine and the pipeline; until step 8 of P1-01 there is no other way to register one.
+// developer machine and the pipeline. Making a database, and registering it in production, belongs to
+// the hosting (P1-29); the command that creates a tenant needs it to be registered already.
 val registerDevelopmentDatabases by tasks.registering(JavaExec::class) {
     description = "Registers the local databases in the catalogue (development and pipeline only)."
     group = "database"
@@ -129,6 +132,20 @@ val migrate by tasks.registering(JavaExec::class) {
     mainClass = "sa.nitasi.core.NitasiCoreApplicationKt"
     args("migrate")
     if (useLocalDatabases) environment(localDatabases)
+}
+
+// The synthetic tenants of a developer machine: two clinics in the shared database and one hospital
+// in the dedicated one, each with a first facility. Not part of `integrationTest`: the tests make
+// their own tenants in scratch databases, and the pipeline needs none. Run it after `migrate`.
+val createDevelopmentTenants by tasks.registering(JavaExec::class) {
+    dependsOn(migrate)
+    description = "Creates the synthetic development tenants in the local catalogue (development only)."
+    group = "database"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "sa.nitasi.core.NitasiCoreApplicationKt"
+    args("create-development-tenants")
+    if (useLocalDatabases) environment(localDatabases)
+    onlyIf { useLocalDatabases || System.getenv("NITASI_REGISTER_DATABASES") != null }
 }
 
 // Registering is for development: it runs only with -Plocal, or where the pipeline names the
