@@ -247,6 +247,47 @@ class CatalogueIT {
         }
     }
 
+    @Test
+    fun `a tenant's instance, application and key name come all together, each once, and never from the core`(): Unit = scratch.asOwner { owner ->
+        val shared = database(owner, "shared", "scratch_instances")
+        try {
+            val clinic = tenant(owner, "clinic-instance", shared, "shared")
+            val other = tenant(owner, "clinic-instance-b", shared, "shared")
+            fun give(tenant: Any, instance: String?, client: String?, key: String?) =
+                "update tenant set sign_in_instance_id = ${instance?.let { "'$it'" } ?: "null"}, " +
+                    "sign_in_client_id = ${client?.let { "'$it'" } ?: "null"}, sign_in_key_name = ${key?.let { "'$it'" } ?: "null"} where id = '$tenant'"
+
+            owner.execute(give(clinic, "350000000000000001", "350000000000000002@nitasi", "sign-in-clinic-instance"))
+            // A tenant made before instances were kept has none.
+            assertThat(owner.queryForObject("select sign_in_instance_id is null from tenant where id = '$other'", Boolean::class.java)).isTrue()
+
+            // All three or none.
+            assertRefused(owner, give(other, "350000000000000003", null, null), "tenant_sign_in_complete")
+            assertRefused(owner, give(other, null, "350000000000000004@nitasi", "sign-in-b"), "tenant_sign_in_complete")
+            assertRefused(owner, give(other, "350000000000000003", "350000000000000004@nitasi", null), "tenant_sign_in_complete")
+            // Each in its own form: Zitadel's IDs are digits, and a key name is a plain name, never a path or a key.
+            listOf(
+                give(other, "abc", "c@nitasi", "sign-in-b"),
+                give(other, "1".repeat(41), "c@nitasi", "sign-in-b"),
+                give(other, "35", "c nitasi", "sign-in-b"),
+                give(other, "35", "c@nitasi", "../sign-in-b"),
+                give(other, "35", "c@nitasi", "Sign-In-B"),
+                give(other, "35", "c@nitasi", "-----BEGIN PRIVATE KEY-----"),
+            ).forEach { assertRefused(owner, it, "check constraint") }
+            // One instance and one key for each tenant.
+            assertRefused(owner, give(other, "350000000000000001", "35@nitasi", "sign-in-b"), "tenant_sign_in_instance_key")
+            assertRefused(owner, give(other, "36", "36@nitasi", "sign-in-clinic-instance"), "tenant_sign_in_key_name_key")
+            // The core reads them, and may change none.
+            listOf("sign_in_instance_id", "sign_in_client_id", "sign_in_key_name").forEach { column ->
+                assertThat(owner.queryForObject("select has_column_privilege('${scratch.login}', 'tenant', '$column', 'select')", Boolean::class.java)).describedAs(column).isTrue()
+                assertThat(owner.queryForObject("select has_column_privilege('${scratch.login}', 'tenant', '$column', 'update')", Boolean::class.java)).describedAs(column).isFalse()
+            }
+        } finally {
+            owner.execute("delete from tenant")
+            owner.execute("delete from tenant_database")
+        }
+    }
+
     // The rules can fail
 
     @Test

@@ -76,6 +76,7 @@ object CreateTenantOptions {
     val SINGLE = setOf(
         "short-name", "name-ar", "name-en", "database", "languages", "legal-name-ar", "legal-name-en",
         "facility-code", "facility-name-ar", "facility-name-en", "time-zone",
+        "admin-email", "admin-given-name", "admin-family-name",
     )
     val REPEATED = setOf("domain")
 
@@ -98,6 +99,11 @@ object CreateTenantOptions {
                 nameAr = required("facility-name-ar"),
                 nameEn = required("facility-name-en"),
                 timeZone = one("time-zone") ?: "Asia/Riyadh",
+            ),
+            firstAdmin = FirstAdmin(
+                email = required("admin-email"),
+                givenName = required("admin-given-name"),
+                familyName = required("admin-family-name"),
             ),
         )
     }
@@ -124,6 +130,10 @@ class NewTenant(
     val legalNameEn: String = nameEn,
     /** Every tenant has at least one facility, and this is it. */
     val firstFacility: FirstFacility,
+    /** The person who signs in first and adds the others (docs/sign-in.md, decision 5). */
+    val firstAdmin: FirstAdmin,
+    /** An invitation for every real customer; a made-up password only for the synthetic tenants of a developer machine. */
+    val firstAdminAccess: FirstAdminAccess = FirstAdminAccess.INVITATION,
 )
 
 class FirstFacility(val code: String, val nameAr: String, val nameEn: String, val timeZone: String = "Asia/Riyadh")
@@ -134,7 +144,9 @@ class CreatedTenant(
     val database: String,
     val facilityId: UUID,
     /** Each of [addresses] and the address of the tenant's sign-in pages that belongs to it. */
-    val signInAddresses: Map<String, String> = emptyMap(),
+    val signInAddresses: Map<String, String>,
+    /** The tenant's Zitadel instance, the core's application in it, and how the first administrator gets in. */
+    val signIn: SignInInstance,
 )
 
 /**
@@ -167,6 +179,7 @@ internal object TenantRules {
     private val facilityCode = Regex("^[A-Z0-9]([A-Z0-9-]{0,18}[A-Z0-9])?$")
     private val zone = Regex("^[A-Za-z]+(/[A-Za-z0-9_+-]+)+$")
     private val languageSets = listOf(listOf("ar"), listOf("en"), listOf("ar", "en"), listOf("en", "ar"))
+    private val email = Regex("^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$")
 
     fun isAddress(host: String) = host.length <= 253 && address.matches(host)
 
@@ -199,11 +212,16 @@ internal object TenantRules {
             "--name-ar" to request.nameAr, "--name-en" to request.nameEn,
             "--legal-name-ar" to request.legalNameAr, "--legal-name-en" to request.legalNameEn,
             "--facility-name-ar" to request.firstFacility.nameAr, "--facility-name-en" to request.firstFacility.nameEn,
+            "--admin-given-name" to request.firstAdmin.givenName, "--admin-family-name" to request.firstAdmin.familyName,
         ).forEach { (option, name) ->
             // The same rule as the facility table's: no white space at either end, no control character.
             if (name.isEmpty() || name.length > 200 || name != name.trim() || name.any { it.isISOControl() }) {
                 add("$option is empty, longer than 200 characters, or has white space at an end or a control character")
             }
+        }
+        val email = request.firstAdmin.email
+        if (email.length > 254 || !this@TenantRules.email.matches(email)) {
+            add("--admin-email \"$email\" is not an email address with a lower-case domain")
         }
         if (!facilityCode.matches(request.firstFacility.code)) {
             add("--facility-code \"${request.firstFacility.code}\" is not capital letters, digits and hyphens, at most 20 long")
@@ -219,22 +237,28 @@ internal object TenantRules {
  * Creates a tenant in the order that leaves nothing half-served at any point:
  *
  * 1. In the catalogue, in one transaction: the tenant as `setting_up`, and its addresses, each with
- *    its sign-in address ([SignInAddresses]). A tenant
- *    that is being set up is served nowhere; its addresses answer 404.
- * 2. In the tenant's database, in one transaction as the owner role: its `tenant` row, its first
+ *    its sign-in address ([SignInAddresses]). A tenant that is being set up is served nowhere; its
+ *    addresses answer 404.
+ * 2. In Zitadel: the tenant's instance, its settings, the core's application with its key, and the
+ *    first administrator ([SignInInstances]). Then, in the catalogue, the instance and the
+ *    application, and the name under which the key is kept.
+ * 3. In the tenant's database, in one transaction as the owner role: its `tenant` row, its first
  *    facility, and the facility's event, with the tenant set for the transaction as forced
  *    row-level security demands even of the owner.
- * 3. In the catalogue: the tenant becomes `active`.
+ * 4. In the catalogue: the tenant becomes `active`.
  *
- * Two databases cannot share a transaction. If step 2 fails, nothing was written there, and the
- * rows of step 1 are removed again. If step 3 fails, the tenant exists in both places and is
- * still `setting_up`: the message says so, and what to do.
+ * Three places cannot share a transaction. If step 2 or 3 fails, what was made in Zitadel and the
+ * rows of step 1 are removed again, and the message says so, or names what is left if that fails
+ * too. If step 4 fails, the tenant exists everywhere and is still `setting_up`: the message says
+ * so, and what to do.
  */
 class TenantCreation(
     private val settings: MigrationSettings,
     private val credentials: CredentialSource,
     /** The domain under which every tenant has an address: `demo-clinic.` plus this. */
     private val baseDomain: String,
+    /** Makes each tenant's Zitadel instance. */
+    internal val signIn: SignInInstances,
 ) {
 
     private val log = LoggerFactory.getLogger(TenantCreation::class.java)
@@ -254,6 +278,9 @@ class TenantCreation(
 
         val id = inCatalogue { jdbc ->
             refuseIfTaken(jdbc, request, signInAddresses, database)
+            // Never overwrite a key: one under this name belongs to a tenant, or to one that went wrong.
+            val keyName = signIn.keyNameOf(request.shortName)
+            check(!signIn.keyExists(keyName)) { "Nothing was created: a key named $keyName is in the store already. Remove it if no tenant uses it" }
             val id = jdbc.queryForObject(
                 """
                 insert into tenant (short_name, status, database_id, database_kind, display_name_ar, display_name_en, languages)
@@ -263,23 +290,30 @@ class TenantCreation(
                 request.shortName, database.id, database.kind, request.nameAr, request.nameEn,
                 request.languages.joinToString(",", "{", "}"),
             )!!
-            signInAddresses.forEach { (host, signIn) ->
-                jdbc.update("insert into tenant_address (host, tenant_id, sign_in_host) values (?, ?, ?)", host, id, signIn)
+            signInAddresses.forEach { (host, signInHost) ->
+                jdbc.update("insert into tenant_address (host, tenant_id, sign_in_host) values (?, ?, ?)", host, id, signInHost)
             }
             id
         }
         log.info("Tenant {} ({}): in the catalogue as setting_up, with {} address(es) and their sign-in addresses", id, request.shortName, addresses.size)
 
+        val instance = try {
+            signIn.create(TenantForSignIn(request.shortName, request.nameEn, request.languages, signInAddresses), request.firstAdmin, request.firstAdminAccess)
+        } catch (e: Exception) {
+            // SignInInstances removes what it made before it gives up.
+            throw IllegalStateException("Nothing was created in Zitadel, so the tenant was " + takeOutOfCatalogue(id) + " ${e.message}", e)
+        }
+        try {
+            inCatalogue { jdbc -> recordSignIn(jdbc, id, instance) }
+        } catch (e: Exception) {
+            throw IllegalStateException("The catalogue could not record the tenant's instance, so " + undo(id, instance) + " ${e.message}", e)
+        }
+        log.info("Tenant {}: instance {} in Zitadel, with the core's application {} and its key {}", id, instance.instanceId, instance.clientId, instance.keyName)
+
         val facility = try {
             Register.inTransaction(database.url, owner.user, owner.password) { jdbc -> writeToDatabase(jdbc, id, request) }
         } catch (e: Exception) {
-            val removed = runCatching { inCatalogue { removeUnfinished(it, id) } }
-            throw IllegalStateException(
-                "Nothing was created in $database, so the tenant was " +
-                    (if (removed.isSuccess) "taken out of the catalogue again." else "left in the catalogue as setting_up, which is served nowhere; " +
-                        "remove tenant $id and its addresses there by hand before trying again.") + " ${e.message}",
-                e,
-            )
+            throw IllegalStateException("Nothing was created in $database, so " + undo(id, instance) + " ${e.message}", e)
         }
         log.info("Tenant {}: in {} with its first facility {}", id, database, facility)
 
@@ -296,7 +330,93 @@ class TenantCreation(
             )
         }
         log.info("Tenant {} ({}): active, at {}", id, request.shortName, signInAddresses.entries.joinToString(", ") { "${it.key} (sign-in at ${it.value})" })
-        return CreatedTenant(id, addresses, request.database, facility, signInAddresses)
+        printFirstSignIn(request.shortName, instance)
+        return CreatedTenant(id, addresses, request.database, facility, signInAddresses, instance)
+    }
+
+    /**
+     * Gives the tenant [shortName] its Zitadel instance if it has none, and returns it, or null if it
+     * has one. For tenants made before instances were made with them, which only developer machines
+     * have. The tenant's addresses must have their sign-in addresses already.
+     */
+    fun giveSignInInstance(shortName: String, admin: FirstAdmin, access: FirstAdminAccess): SignInInstance? {
+        class Listed(val id: UUID, val nameEn: String, val languages: List<String>, val instance: String?)
+        val listed = inCatalogue { jdbc ->
+            jdbc.query(
+                "select id, display_name_en, languages, sign_in_instance_id from tenant where short_name = ?",
+                { row, _ ->
+                    val languages = row.getArray("languages").let { array -> try { (array.array as Array<*>).map { it as String } } finally { array.free() } }
+                    Listed(row.getObject("id", UUID::class.java), row.getString("display_name_en"), languages, row.getString("sign_in_instance_id"))
+                },
+                shortName,
+            )
+        }.singleOrNull() ?: throw IllegalArgumentException("There is no tenant $shortName")
+        if (listed.instance != null) return null
+        val nitasiAddress = "$shortName.$baseDomain"
+        val pairs = inCatalogue { jdbc ->
+            jdbc.query("select host, sign_in_host from tenant_address where tenant_id = ? order by host", { row, _ -> row.getString(1) to row.getString(2) }, listed.id)
+        }.sortedBy { (host, _) -> if (host == nitasiAddress) 0 else 1 }
+        check(pairs.isNotEmpty() && pairs.first().first == nitasiAddress) { "$shortName has no address $nitasiAddress" }
+        check(pairs.all { it.second != null }) { "Some addresses of $shortName have no sign-in address yet" }
+        check(!signIn.keyExists(signIn.keyNameOf(shortName))) { "A key named ${signIn.keyNameOf(shortName)} is in the store already. Remove it if no tenant uses it" }
+
+        val instance = signIn.create(TenantForSignIn(shortName, listed.nameEn, listed.languages, pairs.associate { it.first to it.second!! }), admin, access)
+        try {
+            inCatalogue { jdbc -> recordSignIn(jdbc, listed.id, instance, alsoWhenActive = true) }
+        } catch (e: Exception) {
+            val removed = runCatching { signIn.removeKey(instance.keyName); signIn.remove(instance.instanceId) }
+            throw IllegalStateException(
+                "The catalogue could not record the instance of $shortName, so it was " +
+                    (if (removed.isSuccess) "removed again." else "left as instance ${instance.instanceId}; remove it with Zitadel's System API.") + " ${e.message}",
+                e,
+            )
+        }
+        log.info("{}: given instance {} in Zitadel", shortName, instance.instanceId)
+        printFirstSignIn(shortName, instance)
+        return instance
+    }
+
+    /** The instance, the core's application and the name of its key, once, while the tenant is set up (or, for [giveSignInInstance], has none). */
+    private fun recordSignIn(jdbc: JdbcOperations, id: UUID, instance: SignInInstance, alsoWhenActive: Boolean = false) {
+        val changed = jdbc.update(
+            "update tenant set sign_in_instance_id = ?, sign_in_client_id = ?, sign_in_key_name = ? " +
+                "where id = ? and sign_in_instance_id is null" + (if (alsoWhenActive) "" else " and status = 'setting_up'"),
+            instance.instanceId, instance.clientId, instance.keyName, id,
+        )
+        check(changed == 1) { "the tenant was not waiting for its instance any more" }
+    }
+
+    /** Removes what Zitadel and the catalogue hold of an unfinished tenant, and says what became of it. */
+    private fun undo(id: UUID, instance: SignInInstance): String {
+        val removed = runCatching { signIn.removeKey(instance.keyName); signIn.remove(instance.instanceId) }
+        val zitadel = if (removed.isSuccess) {
+            "its instance was removed again"
+        } else {
+            "its instance ${instance.instanceId} is left in Zitadel, served by no address: remove it with Zitadel's System API (DeleteInstance), " +
+                "and the key ${instance.keyName} from the store (${removed.exceptionOrNull()?.message})"
+        }
+        return "$zitadel, and the tenant was " + takeOutOfCatalogue(id)
+    }
+
+    /** Takes back what step 1 wrote, and says whether it could. */
+    private fun takeOutOfCatalogue(id: UUID): String =
+        if (runCatching { inCatalogue { removeUnfinished(it, id) } }.isSuccess) {
+            "taken out of the catalogue again."
+        } else {
+            "left in the catalogue as setting_up, which is served nowhere; remove tenant $id and its addresses there by hand before trying again."
+        }
+
+    /**
+     * How the first administrator gets in, printed for the person running the command, who hands it
+     * over securely (docs/sign-in.md, decision 5). It goes to the command's output, never into a log
+     * file or the catalogue.
+     */
+    private fun printFirstSignIn(shortName: String, instance: SignInInstance) {
+        val line = when {
+            instance.invitation != null -> "$shortName: the first administrator's one-time invitation, valid for 72 hours: ${instance.invitation}"
+            else -> "$shortName: the first administrator signs in at ${instance.signInPages} as admin, with the made-up password ${instance.password}"
+        }
+        println(line)
     }
 
     /**
@@ -408,7 +528,7 @@ class TenantCreation(
             val domain = lookup(BASE_DOMAIN)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
                 ?: throw IllegalArgumentException("$BASE_DOMAIN is not set. It is the domain under which every tenant has an address, such as nitasi.sa")
             require(TenantRules.isAddress(domain) && TenantRules.isAddress("x.$domain")) { "$BASE_DOMAIN \"$domain\" is not a domain with a name and an ending, such as nitasi.sa" }
-            return TenantCreation(MigrationSettings.from(lookup), EnvironmentCredentials(lookup), domain)
+            return TenantCreation(MigrationSettings.from(lookup), EnvironmentCredentials(lookup), domain, SignInInstances(SignInSettings.from(lookup)))
         }
     }
 }
@@ -426,6 +546,9 @@ object DevelopmentTenants {
         Spec("demo-hospital-c", "مستشفى تجريبي ج", "Synthetic Hospital C", "dedicated"),
     )
 
+    /** A made-up administrator at a reserved domain that no mail reaches. */
+    private fun adminOf(shortName: String) = FirstAdmin("admin@$shortName.example", "Synthetic", "Administrator")
+
     /** Creates the ones that are not there yet; one that is being set up is a half-made tenant and stops the command. */
     fun create(creation: TenantCreation, wanted: DevelopmentDatabases) {
         specs.forEach { spec ->
@@ -436,14 +559,17 @@ object DevelopmentTenants {
                     NewTenant(
                         shortName = spec.shortName, nameAr = spec.nameAr, nameEn = spec.nameEn, database = database,
                         firstFacility = FirstFacility("MAIN", "المنشأة الرئيسية", "Main facility"),
+                        firstAdmin = adminOf(spec.shortName),
+                        firstAdminAccess = FirstAdminAccess.PASSWORD,
                     ),
                 )
                 "setting_up" -> throw IllegalStateException("${spec.shortName} is still setting_up, which means an earlier run stopped part-way. Look at it by hand first.")
                 else -> {
                     log.info("{}: exists already ({})", spec.shortName, status)
-                    // Made before the catalogue kept sign-in addresses (P1-02 step 2).
+                    // Made before the catalogue kept sign-in addresses (P1-02 step 2) and instances (step 3).
                     val filled = creation.fillMissingSignInAddresses(spec.shortName)
                     if (filled > 0) log.info("{}: gave {} address(es) their sign-in address", spec.shortName, filled)
+                    creation.giveSignInInstance(spec.shortName, adminOf(spec.shortName), FirstAdminAccess.PASSWORD)
                 }
             }
         }

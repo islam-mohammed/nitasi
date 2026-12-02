@@ -15,7 +15,8 @@ class CreateTenantTest {
         domains: List<String> = emptyList(),
         facility: FirstFacility = FirstFacility("MAIN", "المنشأة الرئيسية", "Main facility"),
         nameEn: String = "Synthetic Clinic",
-    ) = NewTenant(shortName, "عيادة تجريبية", nameEn, "nitasi_shared_01", languages, domains, firstFacility = facility)
+        admin: FirstAdmin = FirstAdmin("admin@synthetic.example", "Synthetic", "Administrator"),
+    ) = NewTenant(shortName, "عيادة تجريبية", nameEn, "nitasi_shared_01", languages, domains, firstFacility = facility, firstAdmin = admin)
 
     private fun problems(request: NewTenant) = TenantRules.problems(request, domain)
 
@@ -91,6 +92,16 @@ class CreateTenantTest {
     }
 
     @Test
+    fun `the first administrator has an email address and names that the instance accepts`() {
+        listOf("", "admin", "admin@", "@synthetic.example", "admin@Synthetic.Example", "admin@localhost", "a b@synthetic.example", "admin@synthetic.example ").forEach {
+            assertThat(problems(request(admin = FirstAdmin(it, "A", "B")))).describedAs(it).anyMatch { p -> p.contains("--admin-email") }
+        }
+        assertThat(problems(request(admin = FirstAdmin("first.last+x@hospital.example.sa", "A", "B")))).isEmpty()
+        assertThat(problems(request(admin = FirstAdmin("a@synthetic.example", " A", "B")))).anyMatch { it.contains("--admin-given-name") }
+        assertThat(problems(request(admin = FirstAdmin("a@synthetic.example", "A", "")))).anyMatch { it.contains("--admin-family-name") }
+    }
+
+    @Test
     fun `the first facility has a code and a time zone that the module accepts`() {
         listOf("main", "-MAIN", "MAIN-", "MA IN", "", "A".repeat(21)).forEach {
             assertThat(problems(request(facility = FirstFacility(it, "أ", "A")))).describedAs(it).anyMatch { p -> p.contains("--facility-code") }
@@ -123,6 +134,7 @@ class CreateTenantTest {
             arrayOf(
                 "--short-name=demo", "--name-ar=عيادة", "--name-en=Clinic", "--database=nitasi_shared_01",
                 "--facility-code=MAIN", "--facility-name-ar=رئيسية", "--facility-name-en=Main",
+                "--admin-email=admin@synthetic.example", "--admin-given-name=Synthetic", "--admin-family-name=Administrator",
             ),
             CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED,
         )
@@ -131,9 +143,22 @@ class CreateTenantTest {
         assertThat(built.ownDomains).isEmpty()
         assertThat(built.legalNameEn).isEqualTo("Clinic")
         assertThat(built.firstFacility.timeZone).isEqualTo("Asia/Riyadh")
+        assertThat(built.firstAdmin.email).isEqualTo("admin@synthetic.example")
+        assertThat(built.firstAdmin.familyName).isEqualTo("Administrator")
+        // A real customer's first administrator gets an invitation, never a password.
+        assertThat(built.firstAdminAccess).isEqualTo(FirstAdminAccess.INVITATION)
 
         val missing = CommandOptions.parse(arrayOf("--short-name=demo"), CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED)
         assertThatThrownBy { CreateTenantOptions.request(missing) }.hasMessage("--name-ar is required")
+        // A tenant cannot be made without someone to sign in first.
+        val noAdmin = CommandOptions.parse(
+            arrayOf(
+                "--short-name=demo", "--name-ar=عيادة", "--name-en=Clinic", "--database=nitasi_shared_01",
+                "--facility-code=MAIN", "--facility-name-ar=رئيسية", "--facility-name-en=Main",
+            ),
+            CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED,
+        )
+        assertThatThrownBy { CreateTenantOptions.request(noAdmin) }.hasMessage("--admin-email is required")
     }
 
     @Test
@@ -145,10 +170,10 @@ class CreateTenantTest {
         TenantCreation.from(settings("Nitasi.SA"))
     }
 
-    private fun settings(baseDomain: String): (String) -> String? = mapOf(
+    private fun settings(baseDomain: String): (String) -> String? = (mapOf(
         TenantCreation.BASE_DOMAIN to baseDomain,
         MigrationSettings.CATALOGUE_URL to "jdbc:postgresql://localhost:5432/x",
         MigrationSettings.CATALOGUE_USER to "u",
         MigrationSettings.CATALOGUE_PASSWORD to "p",
-    )::get
+    ) + SignInSettingsTest.complete)::get
 }

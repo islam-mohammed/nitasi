@@ -5,7 +5,7 @@
   "name": "Nitasi",
   "dockerComposeFile": ["../compose.yaml", "compose.yaml"],
   "service": "dev",
-  "runServices": ["dev", "postgres", "kafka", "zitadel-db", "zitadel", "zitadel-login", "zitadel-proxy", "temporal", "s3"],
+  "runServices": ["dev", "postgres", "kafka", "zitadel-keys", "zitadel-db", "zitadel", "zitadel-login", "zitadel-proxy", "temporal", "s3"],
   "workspaceFolder": "/workspaces/nitasi",
   "shutdownAction": "stopCompose",
 

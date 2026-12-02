@@ -102,7 +102,7 @@ internal class EndToEndIsolationIT(
             }
 
             val lostId = scratch.addTenant("clinic-lost", scratch.shared, scratch.sharedId, "shared", "عيادة تائهة", "Synthetic Lost Clinic", inItsDatabase = false)
-            val lostAddress = "clinic-lost.${TwoTenantCell.BASE_DOMAIN}"
+            val lostAddress = "clinic-lost.${cell.baseDomain}"
             scratch.addAddress(lostAddress, lostId)
             // It has no facility anywhere: the ID names nothing.
             lost = SyntheticTenant("clinic-lost", lostId, lostAddress, FacilityId(UUID.randomUUID()), scratch.shared)
@@ -540,7 +540,7 @@ internal class EndToEndIsolationIT(
         assertRefusedAtTheDoor(403, "wrong_tenant") { add("E2E-DOOR-4", hospital, signedInAs = clinicA) }
         assertRefusedAtTheDoor(403, "wrong_tenant") { add("E2E-DOOR-5", clinicA, signedInAs = hospital) }
         // An address that leads nowhere, whatever the sign-in.
-        assertRefusedAtTheDoor(404, null) { addAt("nobody.${TwoTenantCell.BASE_DOMAIN}", "E2E-DOOR-6", testSignIn(clinicA.id)) }
+        assertRefusedAtTheDoor(404, null) { addAt("nobody.${cell.baseDomain}", "E2E-DOOR-6", testSignIn(clinicA.id)) }
         assertRefusedAtTheDoor(404, null) { addAt("localhost", "E2E-DOOR-7", testSignIn(clinicA.id)) }
 
         // A suspended clinic, from the core's next reading of the catalogue; the other clinic of its database is served as before.

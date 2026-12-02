@@ -20,7 +20,21 @@ import sa.nitasi.core.tenancy.TenantBinder
 import sa.nitasi.core.tenancy.TenantId
 import sa.nitasi.core.tenancy.TenantNotServed
 import sa.nitasi.core.tenancy.routing.ScratchCell
+import sa.nitasi.core.tenancy.routing.SignInClient
+import tools.jackson.databind.JsonNode
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyFactory
+import java.security.Signature
+import java.security.spec.PKCS8EncodedKeySpec
+import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -40,7 +54,10 @@ internal class CreateTenantIT {
     private val emptyOne = ScratchTenantDatabase("create_d2")
     private val emptyTwo = ScratchTenantDatabase("create_d3")
     private val emptyThree = ScratchTenantDatabase("create_d4")
-    private val domain = "nitasi.test"
+    private val domain = TestSignIn.baseDomain("create")
+
+    /** The customers' own domains of this run, apart from every other run's in Zitadel. */
+    private val own = "${TestSignIn.run}.example"
 
     private lateinit var routing: ScratchCell.Routing
     private lateinit var creation: TenantCreation
@@ -58,23 +75,60 @@ internal class CreateTenantIT {
             it.create()
             cell.registerAt(cell.serverHost, cell.serverPort, it, "dedicated")
         }
-        val owner = cell.catalogue.ownerCredential
-        creation = TenantCreation(MigrationSettings(cell.catalogue.jdbcUrl, owner.user, owner.password), owners, domain)
+        creation = creationWith(TestSignIn.instances(keys))
         routing = cell.routing()
         assertThat(routing.refresh()).isTrue()
     }
 
     @AfterAll
     fun stop() {
+        runCatching { TestSignIn.removeInstances(cell.catalogue, creation.signIn) }
         routing.close()
         listOf(emptyOne, emptyTwo, emptyThree).forEach { it.remove() }
         cell.remove()
     }
 
+    /** The secrets store of this class: where the command puts each tenant's application key. */
+    private val keys: Path = Files.createTempDirectory("nitasi-create-keys")
+
+    private fun creationWith(signIn: SignInInstances): TenantCreation {
+        val owner = cell.catalogue.ownerCredential
+        return TenantCreation(MigrationSettings(cell.catalogue.jdbcUrl, owner.user, owner.password), owners, domain, signIn)
+    }
+
+    /** Zitadel's System API, as the command's own user, to see what is there. */
+    private val zitadel by lazy { Zitadel(TestSignIn.settings(keys)) }
+
+    /** The IDs of the instances that hold [domain] (a sign-in address), which is none or one. */
+    private fun instancesAt(domain: String): List<String> =
+        zitadel.system("POST", "/system/v1/instances/_search", mapOf("queries" to listOf(mapOf("domainQuery" to mapOf("domains" to listOf(domain))))))
+            .path("result").values().map { it.path("id").asString() }
+
+    /**
+     * Zitadel answers reads from views that it brings up to date shortly after each change: waits
+     * up to a minute for [check] to pass.
+     */
+    private fun <T> eventually(check: () -> T): T {
+        val until = Instant.now().plusSeconds(60)
+        while (true) {
+            try {
+                return check()
+            } catch (e: AssertionError) {
+                if (Instant.now().isAfter(until)) throw e
+                Thread.sleep(500)
+            }
+        }
+    }
+
+    /** Every domain of the instance [id]. */
+    private fun domainsOf(id: String): List<String> =
+        zitadel.system("POST", "/system/v1/instances/$id/domains/_search", emptyMap<String, Any>())
+            .path("result").values().map { it.path("domain").asString() }
+
     private val facility = FirstFacility("MAIN", "المنشأة الرئيسية", "Main facility", "Asia/Riyadh")
 
     private fun tenant(shortName: String, database: String = cell.shared.database, domains: List<String> = emptyList(), languages: List<String> = listOf("ar", "en")) =
-        NewTenant(shortName, "عيادة $shortName", "Synthetic $shortName", database, languages, domains, firstFacility = facility)
+        NewTenant(shortName, "عيادة $shortName", "Synthetic $shortName", database, languages, domains, firstFacility = facility, firstAdmin = TestSignIn.admin)
 
     private fun catalogueRows(sql: String, vararg args: Any) = cell.catalogue.asOwner { it.queryForList(sql, *args) }
 
@@ -89,7 +143,7 @@ internal class CreateTenantIT {
 
     @Test
     fun `creates a tenant in a shared database, active, with its addresses and its first facility`() {
-        val created = creation.create(tenant("new-clinic", domains = listOf("portal.new-clinic.example"), languages = listOf("en", "ar")))
+        val created = creation.create(tenant("new-clinic", domains = listOf("portal.new-clinic.$own"), languages = listOf("en", "ar")))
 
         val row = catalogueRows("select * from tenant where id = ?", created.id).single()
         assertThat(row["status"]).isEqualTo("active")
@@ -99,17 +153,17 @@ internal class CreateTenantIT {
         assertThat(row["languages"].toString()).isEqualTo("{en,ar}")
         assertThat(row["database_id"]).isEqualTo(cell.sharedId)
         assertThat(catalogueRows("select host, sign_in_host from tenant_address where tenant_id = ? order by host", created.id).map { it["host"] to it["sign_in_host"] })
-            .containsExactly("new-clinic.$domain" to "new-clinic.login.$domain", "portal.new-clinic.example" to "login.portal.new-clinic.example")
-        assertThat(created.addresses).containsExactly("new-clinic.$domain", "portal.new-clinic.example")
+            .containsExactly("new-clinic.$domain" to "new-clinic.login.$domain", "portal.new-clinic.$own" to "login.portal.new-clinic.$own")
+        assertThat(created.addresses).containsExactly("new-clinic.$domain", "portal.new-clinic.$own")
         assertThat(created.signInAddresses).containsExactly(
-            entry("new-clinic.$domain", "new-clinic.login.$domain"), entry("portal.new-clinic.example", "login.portal.new-clinic.example"),
+            entry("new-clinic.$domain", "new-clinic.login.$domain"), entry("portal.new-clinic.$own", "login.portal.new-clinic.$own"),
         )
 
         // The core reads them with the rest of the catalogue: each address its own, and nothing for an address it does not know.
         assertThat(routing.refresh()).isTrue()
         val snapshot = routing.catalogue.snapshot!!
         assertThat(snapshot.signInAddressOf("new-clinic.$domain")).isEqualTo("new-clinic.login.$domain")
-        assertThat(snapshot.signInAddressOf("portal.new-clinic.example")).isEqualTo("login.portal.new-clinic.example")
+        assertThat(snapshot.signInAddressOf("portal.new-clinic.$own")).isEqualTo("login.portal.new-clinic.$own")
         assertThat(snapshot.signInAddressOf("new-clinic.login.$domain")).isNull()
         assertThat(snapshot.signInAddressOf("nowhere.$domain")).isNull()
 
@@ -167,12 +221,245 @@ internal class CreateTenantIT {
 
     @Test
     fun `a dedicated database takes its one tenant, with its own domain as well`() {
-        val created = creation.create(tenant("hospital-d", emptyOne.database, listOf("portal.hospital-d.example")))
+        val created = creation.create(tenant("hospital-d", emptyOne.database, listOf("portal.hospital-d.$own")))
 
         assertThat(catalogueRows("select database_kind, status from tenant where id = ?", created.id).single())
             .containsEntry("database_kind", "dedicated").containsEntry("status", "active")
         assertThat(inDatabase(emptyOne, created.id, "select code from facility").map { it["code"] }).containsExactly("MAIN")
         assertThat(emptyOne.asAdmin { it.queryForObject("select count(*) from tenant", Long::class.java) }).isNotZero()
+    }
+
+    // Its instance in Zitadel
+
+    private fun keyFile(keyName: String): Path = keys.resolve("$keyName.json")
+
+    @Test
+    fun `makes the tenant's instance at its sign-in addresses, with the core's application, its key in the store, and an invitation`() {
+        val created = creation.create(tenant("instance-clinic", domains = listOf("portal.instance-clinic.$own")))
+        val signIn = created.signIn
+        val nitasiSignIn = "instance-clinic.login.$domain"
+
+        // The catalogue records the instance, the application and the name of the key, never the key.
+        val row = catalogueRows("select sign_in_instance_id, sign_in_client_id, sign_in_key_name from tenant where id = ?", created.id).single()
+        assertThat(row).containsEntry("sign_in_instance_id", signIn.instanceId)
+            .containsEntry("sign_in_client_id", signIn.clientId)
+            .containsEntry("sign_in_key_name", "sign-in-instance-clinic")
+        assertThat(signIn.keyName).isEqualTo("sign-in-instance-clinic")
+
+        // The key is in the store under that name, and is the application's.
+        val key = zitadel.json.readTree(Files.readString(keyFile(signIn.keyName)))
+        assertThat(key.path("clientId").asString()).isEqualTo(signIn.clientId)
+        assertThat(key.path("key").asString()).startsWith("-----BEGIN RSA PRIVATE KEY-----")
+
+        // The instance answers at both sign-in addresses and no other address of the tenant.
+        eventually { assertThat(instancesAt(nitasiSignIn)).containsExactly(signIn.instanceId) }
+        eventually { assertThat(instancesAt("login.portal.instance-clinic.$own")).containsExactly(signIn.instanceId) }
+        eventually {
+            assertThat(domainsOf(signIn.instanceId)).contains(nitasiSignIn, "login.portal.instance-clinic.$own")
+                .doesNotContain("instance-clinic.$domain", "portal.instance-clinic.$own")
+        }
+
+        // A real customer's first administrator gets a one-time invitation at the Nitasi sign-in address, and no password.
+        assertThat(signIn.password).isNull()
+        assertThat(signIn.signInPages).isEqualTo("http://$nitasiSignIn:8180/ui/v2/login/")
+        assertThat(signIn.invitation).startsWith("http://$nitasiSignIn:8180/ui/v2/login/verify?code=")
+            .contains("&userId=${signIn.firstAdminId}&", "&organization=${signIn.organisationId}&")
+            .endsWith("&invite=true")
+
+        // The core reads the application with the rest of the tenant.
+        assertThat(routing.refresh()).isTrue()
+        assertThat(routing.catalogue.snapshot!!.tenants.getValue(TenantId.of(created.id)).signInClient)
+            .isEqualTo(SignInClient(signIn.clientId, signIn.keyName))
+    }
+
+    /**
+     * Zitadel as the sign-in pages see it, with their own System API user, which reads every
+     * instance's settings. Not the command's: it reads them apart from the command's own check.
+     */
+    private val pages by lazy {
+        Zitadel(SignInSettings.from { name ->
+            when (name) {
+                SignInSettings.SYSTEM_USER -> "login-client"
+                SignInSettings.SYSTEM_KEY_FILE -> Path.of(lookupOf(name)!!).resolveSibling("login-client.pem").toString()
+                else -> lookupOf(name)
+            }
+        })
+    }
+
+    @Test
+    fun `each instance is set as every instance must be, as its sign-in pages read it`() {
+        val created = creation.create(tenant("settings-clinic", languages = listOf("en", "ar")))
+        val host = "settings-clinic.login.$domain"
+        val token = pages.systemToken()
+        fun read(path: String) = pages.instance(host, token, "GET", path)
+
+        val login = read("/v2/settings/login").path("settings")
+        assertThat(login.path("forceMfa").asBoolean()).describedAs("a second factor for everyone").isTrue()
+        assertThat(login.path("allowRegister").asBoolean()).describedAs("registration").isFalse()
+        assertThat(login.path("allowExternalIdp").asBoolean()).describedAs("other identity providers").isFalse()
+        assertThat(login.path("allowDomainDiscovery").asBoolean()).describedAs("domain discovery").isFalse()
+        assertThat(login.path("ignoreUnknownUsernames").asBoolean()).describedAs("unknown user names not told apart").isTrue()
+        assertThat(login.path("passwordCheckLifetime").asString()).isEqualTo("43200s")
+        assertThat(login.path("secondFactorCheckLifetime").asString()).isEqualTo("43200s")
+        assertThat(login.path("secondFactors").values().map { it.asString() })
+            .contains("SECOND_FACTOR_TYPE_RECOVERY_CODES")
+            .doesNotContain("SECOND_FACTOR_TYPE_OTP_EMAIL", "SECOND_FACTOR_TYPE_OTP_SMS")
+
+        assertThat(read("/v2/settings/password/complexity").path("settings").path("minLength").asString()).isEqualTo("12")
+        assertThat(read("/v2/settings/lockout").path("settings").path("maxPasswordAttempts").asString()).isEqualTo("10")
+        assertThat(read("/v2/settings/security").path("settings").path("enableImpersonation").asBoolean()).describedAs("impersonation").isFalse()
+        val loginPages = read("/v2/features/instance").path("loginV2")
+        assertThat(loginPages.path("required").asBoolean()).isTrue()
+        assertThat(loginPages.path("baseUri").asString()).isEqualTo("/ui/v2/login/")
+        // The tenant's first language is the default of its sign-in pages.
+        assertThat(read("/v2/settings").path("defaultLanguage").asString()).isEqualTo("en")
+        eventually { assertThat(instancesAt(host)).containsExactly(created.signIn.instanceId) }
+    }
+
+    @Test
+    fun `each instance sends people to its own sign-in pages, and back only to the tenant's own addresses`() {
+        val created = creation.create(tenant("pages-clinic", domains = listOf("portal.pages-clinic.$own")))
+        val host = "pages-clinic.login.$domain"
+
+        // Its issuer is its own sign-in address, so that the tokens of one tenant name that tenant.
+        val discovery = zitadel.json.readTree(signInHttp(host, "GET", "/.well-known/openid-configuration").body())
+        assertThat(discovery.path("issuer").asString()).isEqualTo("http://$host:8180")
+
+        fun authorize(redirect: String) = signInHttp(
+            host, "GET",
+            "/oauth/v2/authorize?client_id=${URLEncoder.encode(created.signIn.clientId, Charsets.UTF_8)}&response_type=code&scope=openid" +
+                "&redirect_uri=${URLEncoder.encode(redirect, Charsets.UTF_8)}&state=s",
+        )
+        // From each of the tenant's addresses, to the sign-in pages at the address that asked.
+        listOf("http://pages-clinic.$domain:8080", "http://portal.pages-clinic.$own:8080").forEach { origin ->
+            eventually {
+                val answer = authorize("$origin/api/sign-in/callback")
+                assertThat(answer.statusCode()).describedAs("$origin: ${answer.body().take(300)}").isEqualTo(302)
+                assertThat(answer.headers().firstValue("Location").orElse("")).describedAs(origin).matches("^(http://${Regex.escape(host)}:8180)?/ui/v2/login/.*")
+            }
+        }
+        // Never back to an address that is not the tenant's.
+        listOf("http://elsewhere.$own:8080/api/sign-in/callback", "http://pages-clinic.$domain:8080/other").forEach { redirect ->
+            val answer = authorize(redirect)
+            assertThat(answer.headers().firstValue("Location").orElse("")).describedAs(redirect).doesNotStartWith(redirect.substringBefore("/api").substringBefore("/other"))
+        }
+    }
+
+    @Test
+    fun `the core's key proves the core at its own tenant's instance and at no other`() {
+        val first = creation.create(tenant("key-one"))
+        val second = creation.create(tenant("key-two"))
+
+        fun introspect(atHost: String, keyName: String): Int {
+            val issuer = zitadel.json.readTree(signInHttp(atHost, "GET", "/.well-known/openid-configuration").body()).path("issuer").asString()
+            val key = zitadel.json.readTree(Files.readString(keyFile(keyName)))
+            val assertion = clientAssertion(key, issuer)
+            val form = mapOf(
+                "client_assertion_type" to "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                "client_assertion" to assertion,
+                "token" to "not-a-token",
+            ).entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, Charsets.UTF_8)}" }
+            return signInHttp(atHost, "POST", "/oauth/v2/introspect", form).statusCode()
+        }
+
+        // At its own instance, Zitadel knows the core and answers (an unknown token is simply not active).
+        eventually { assertThat(introspect("key-one.login.$domain", first.signIn.keyName)).isEqualTo(200) }
+        eventually { assertThat(introspect("key-two.login.$domain", second.signIn.keyName)).isEqualTo(200) }
+        // At another tenant's instance, the same key proves nothing.
+        // (Zitadel answers 400 or 401 for a client it does not know.)
+        assertThat(introspect("key-two.login.$domain", first.signIn.keyName)).isIn(400, 401)
+        assertThat(introspect("key-one.login.$domain", second.signIn.keyName)).isIn(400, 401)
+    }
+
+    @Test
+    fun `refuses a tenant whose key name is in the store already, before it writes anything`() {
+        Files.createDirectories(keys)
+        Files.writeString(keyFile("sign-in-keyed"), "{}")
+        try {
+            assertNothingWritten({ creation.create(tenant("keyed")) }, "a key named sign-in-keyed is in the store already")
+            // Refused before the catalogue was written, not taken out of it again.
+            assertThatThrownBy { creation.create(tenant("keyed")) }.hasMessageStartingWith("Nothing was created: a key named sign-in-keyed")
+            eventually { assertThat(instancesAt("keyed.login.$domain")).isEmpty() }
+            // And the key that was there is left as it was.
+            assertThat(Files.readString(keyFile("sign-in-keyed"))).isEqualTo("{}")
+        } finally {
+            Files.delete(keyFile("sign-in-keyed"))
+        }
+    }
+
+    @Test
+    fun `when Zitadel cannot be reached, nothing is left anywhere`() {
+        val unreachable = SignInSettings.from { name ->
+            if (name == SignInSettings.API_URL) "http://127.0.0.1:9" else lookupOf(name)
+        }
+        val tenants = tenantCount()
+        val addresses = addressCount()
+        assertThatThrownBy { creationWith(SignInInstances(unreachable)).create(tenant("unreached")) }
+            .hasMessageContaining("Nothing was created in Zitadel, so the tenant was taken out of the catalogue again.")
+        assertThat(tenantCount()).isEqualTo(tenants)
+        assertThat(addressCount()).isEqualTo(addresses)
+        assertThat(Files.exists(keyFile("sign-in-unreached"))).isFalse()
+    }
+
+    @Test
+    fun `when the instance cannot be set up, it is removed again, and so is the tenant`() {
+        // A stray instance, made by hand, holds the sign-in address of the tenant's own domain.
+        val stray = zitadel.system(
+            "POST", "/system/v1/instances/_create",
+            mapOf(
+                "instanceName" to "stray.${TestSignIn.run}",
+                "firstOrgName" to "Stray",
+                "customDomain" to "login.portal.stray.$own",
+                "machine" to mapOf("userName" to "stray", "name" to "Stray"),
+            ),
+        ).path("instanceId").asString()
+        try {
+            val tenants = tenantCount()
+            assertThatThrownBy { creation.create(tenant("stray-clinic", domains = listOf("portal.stray.$own"))) }
+                .hasMessageContaining("could not be set up, so it was removed again.")
+                .hasMessageContaining("Nothing was created in Zitadel, so the tenant was taken out of the catalogue again.")
+            assertThat(tenantCount()).isEqualTo(tenants)
+            eventually { assertThat(instancesAt("stray-clinic.login.$domain")).isEmpty() }
+            assertThat(Files.exists(keyFile("sign-in-stray-clinic"))).isFalse()
+            eventually { assertThat(instancesAt("login.portal.stray.$own")).containsExactly(stray) }
+        } finally {
+            creation.signIn.remove(stray)
+        }
+    }
+
+    /** A setting as the machine or the pipeline gives it. */
+    private fun lookupOf(name: String): String? = if (name == SignInSettings.KEYS_DIRECTORY) keys.toString() else System.getenv(name)
+
+    /** A request to a tenant's instance at its sign-in address [host], as a browser or the core would make it, inside the cell. */
+    private fun signInHttp(host: String, method: String, path: String, form: String? = null): HttpResponse<String> {
+        val settings = TestSignIn.settings(keys)
+        val request = HttpRequest.newBuilder(settings.apiUrl.resolve(path))
+            .header("x-zitadel-instance-host", host)
+            .header("x-zitadel-public-host", "$host:8180")
+            .timeout(Duration.ofSeconds(30))
+        if (form != null) {
+            request.header("Content-Type", "application/x-www-form-urlencoded").method(method, HttpRequest.BodyPublishers.ofString(form))
+        } else {
+            request.method(method, HttpRequest.BodyPublishers.noBody())
+        }
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    /** What the core will send to prove itself (RFC 7523): a token signed with its application key, for the instance's issuer. */
+    private fun clientAssertion(key: JsonNode, issuer: String): String {
+        val now = Instant.now().epochSecond
+        val pkcs1 = Base64.getMimeDecoder().decode(key.path("key").asString().substringAfter("-----BEGIN RSA PRIVATE KEY-----").substringBefore("-----END RSA PRIVATE KEY-----"))
+        val private = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(Pkcs1.toPkcs8(pkcs1)))
+        val claims = mapOf("iss" to key.path("clientId").asString(), "sub" to key.path("clientId").asString(), "aud" to issuer, "iat" to now, "exp" to now + 60)
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val header = encoder.encodeToString(zitadel.json.writeValueAsBytes(mapOf("alg" to "RS256", "typ" to "JWT", "kid" to key.path("keyId").asString())))
+        val payload = encoder.encodeToString(zitadel.json.writeValueAsBytes(claims))
+        val signature = Signature.getInstance("SHA256withRSA").run {
+            initSign(private)
+            update("$header.$payload".toByteArray())
+            sign()
+        }
+        return "$header.$payload.${encoder.encodeToString(signature)}"
     }
 
     // What it refuses, before it writes anything
@@ -187,12 +474,12 @@ internal class CreateTenantIT {
 
     @Test
     fun `refuses a short name or an address that is taken`() {
-        creation.create(tenant("taken-name", domains = listOf("portal.taken.example")))
+        creation.create(tenant("taken-name", domains = listOf("portal.taken.$own")))
 
         assertNothingWritten({ creation.create(tenant("taken-name")) }, "short name taken-name exists already (active)")
         assertNothingWritten(
-            { creation.create(tenant("other-name", domains = listOf("portal.taken.example"))) },
-            "the address portal.taken.example is taken already, as an address of another tenant",
+            { creation.create(tenant("other-name", domains = listOf("portal.taken.$own"))) },
+            "the address portal.taken.$own is taken already, as an address of another tenant",
         )
         // The Nitasi address of a tenant that exists is taken too, by whatever name it is asked for.
         assertNothingWritten({ creation.create(tenant("x", domains = listOf("taken-name.$domain"))) }, "taken-name.$domain is taken already, as an address")
@@ -200,19 +487,19 @@ internal class CreateTenantIT {
 
     @Test
     fun `an address and a sign-in address never stand for each other, across tenants`() {
-        creation.create(tenant("sign-in-owner", domains = listOf("his.sign-in.example")))
+        creation.create(tenant("sign-in-owner", domains = listOf("his.sign-in.$own")))
 
         // Another tenant's sign-in address may not become an address.
         assertNothingWritten(
-            { creation.create(tenant("sign-in-a", domains = listOf("login.his.sign-in.example"))) },
-            "the address login.his.sign-in.example is taken already, as the sign-in address of his.sign-in.example",
+            { creation.create(tenant("sign-in-a", domains = listOf("login.his.sign-in.$own"))) },
+            "the address login.his.sign-in.$own is taken already, as the sign-in address of his.sign-in.$own",
         )
         // An address may not become another tenant's sign-in address: a tenant whose own domain is
-        // her.sign-in.example would sign in at login.her.sign-in.example, an address already.
-        creation.create(tenant("sign-in-b", domains = listOf("login.her.sign-in.example")))
+        // her.sign-in (under this run's domain) would sign in at login.her.sign-in, an address already.
+        creation.create(tenant("sign-in-b", domains = listOf("login.her.sign-in.$own")))
         assertNothingWritten(
-            { creation.create(tenant("sign-in-c", domains = listOf("her.sign-in.example"))) },
-            "the sign-in address login.her.sign-in.example of her.sign-in.example is taken already, as an address of another tenant",
+            { creation.create(tenant("sign-in-c", domains = listOf("her.sign-in.$own"))) },
+            "the sign-in address login.her.sign-in.$own of her.sign-in.$own is taken already, as an address of another tenant",
         )
     }
 
@@ -251,9 +538,9 @@ internal class CreateTenantIT {
         val addresses = addressCount()
         emptyTwo.asOwner { it.execute("alter table facility add constraint planted_refusal check (false)") }
         try {
-            assertThatThrownBy { creation.create(tenant("half-made", emptyTwo.database, listOf("portal.half-made.example"))) }
+            assertThatThrownBy { creation.create(tenant("half-made", emptyTwo.database, listOf("portal.half-made.$own"))) }
                 .hasMessageContaining("Nothing was created in")
-                .hasMessageContaining("was taken out of the catalogue again")
+                .hasMessageContaining("its instance was removed again, and the tenant was taken out of the catalogue again")
         } finally {
             emptyTwo.asOwner { it.execute("alter table facility drop constraint planted_refusal") }
         }
@@ -261,8 +548,14 @@ internal class CreateTenantIT {
         assertThat(addressCount()).isEqualTo(addresses)
         // And nothing stayed in the database: its transaction was one.
         assertThat(emptyTwo.asAdmin { it.queryForObject("select count(*) from tenant", Long::class.java) }).isZero()
-        // The name is free again.
+        // Nor in Zitadel, nor in the store.
+        eventually { assertThat(instancesAt("half-made.login.$domain")).isEmpty() }
+        eventually { assertThat(instancesAt("login.portal.half-made.$own")).isEmpty() }
+        assertThat(Files.exists(keyFile("sign-in-half-made"))).isFalse()
+        // The name and the sign-in addresses are free again: the same request now succeeds.
         assertThat(creation.statusOf("half-made")).isNull()
+        val again = creation.create(tenant("half-made", emptyTwo.database, listOf("portal.half-made.$own")))
+        eventually { assertThat(instancesAt("half-made.login.$domain")).containsExactly(again.signIn.instanceId) }
     }
 
     @Test
@@ -329,6 +622,42 @@ internal class CreateTenantIT {
             "demo-hospital-c.$domain" to "demo-hospital-c.login.$domain",
         )
         assertThat(creation.fillMissingSignInAddresses("demo-clinic-a")).isZero()
+
+        // Each has its instance, kept from the first run.
+        val instances = "select short_name, sign_in_instance_id from tenant where short_name like 'demo-%' order by short_name"
+        val first = catalogueRows(instances).associate { it["short_name"] to it["sign_in_instance_id"] as String? }
+        assertThat(first.values).doesNotContainNull().doesNotHaveDuplicates()
+        first.forEach { (short, instance) -> eventually { assertThat(instancesAt("$short.login.$domain")).describedAs("$short").containsExactly(instance) } }
+
+        // A developer machine whose tenants were made before instances were: the next run gives
+        // them one, and leaves the others as they are.
+        creation.signIn.removeKey("sign-in-demo-clinic-b")
+        creation.signIn.remove(first.getValue("demo-clinic-b")!!)
+        cell.catalogue.asOwner {
+            it.update("update tenant set sign_in_instance_id = null, sign_in_client_id = null, sign_in_key_name = null where short_name = 'demo-clinic-b'")
+        }
+        DevelopmentTenants.create(creation, wanted)
+        val second = catalogueRows(instances).associate { it["short_name"] to it["sign_in_instance_id"] as String? }
+        assertThat(second["demo-clinic-a"]).isEqualTo(first["demo-clinic-a"])
+        assertThat(second["demo-hospital-c"]).isEqualTo(first["demo-hospital-c"])
+        assertThat(second["demo-clinic-b"]).isNotNull().isNotEqualTo(first["demo-clinic-b"])
+        eventually { assertThat(instancesAt("demo-clinic-b.login.$domain")).containsExactly(second["demo-clinic-b"]) }
+        assertThat(Files.exists(keyFile("sign-in-demo-clinic-b"))).isTrue()
+        // A tenant that has one is not given another.
+        assertThat(creation.giveSignInInstance("demo-clinic-a", TestSignIn.admin, FirstAdminAccess.PASSWORD)).isNull()
+    }
+
+    @Test
+    fun `a synthetic tenant's first administrator gets a made-up password, and a real one's never does`() {
+        val made = creation.create(
+            NewTenant(
+                "password-clinic", "عيادة", "Synthetic password-clinic", cell.shared.database,
+                firstFacility = facility, firstAdmin = TestSignIn.admin, firstAdminAccess = FirstAdminAccess.PASSWORD,
+            ),
+        )
+        assertThat(made.signIn.invitation).isNull()
+        assertThat(made.signIn.password).hasSizeGreaterThanOrEqualTo(SignInInstances.MIN_PASSWORD_LENGTH)
+        assertThat(made.signIn.signInPages).isEqualTo("http://password-clinic.login.$domain:8180/ui/v2/login/")
     }
 
     @Test
