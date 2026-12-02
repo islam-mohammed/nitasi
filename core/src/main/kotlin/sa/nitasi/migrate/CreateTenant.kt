@@ -76,7 +76,7 @@ object CreateTenantOptions {
     val SINGLE = setOf(
         "short-name", "name-ar", "name-en", "database", "languages", "legal-name-ar", "legal-name-en",
         "facility-code", "facility-name-ar", "facility-name-en", "time-zone",
-        "admin-email", "admin-given-name", "admin-family-name",
+        "admin-email", "admin-given-name", "admin-family-name", "logo",
     )
     val REPEATED = setOf("domain")
 
@@ -105,6 +105,7 @@ object CreateTenantOptions {
                 givenName = required("admin-given-name"),
                 familyName = required("admin-family-name"),
             ),
+            logo = one("logo")?.let { TenantLogo.fromFile(java.nio.file.Path.of(it)) },
         )
     }
 }
@@ -134,6 +135,8 @@ class NewTenant(
     val firstAdmin: FirstAdmin,
     /** An invitation for every real customer; a made-up password only for the synthetic tenants of a developer machine. */
     val firstAdminAccess: FirstAdminAccess = FirstAdminAccess.INVITATION,
+    /** Shown on the tenant's sign-in pages (docs/sign-in.md, Branding); none if the tenant has not given one. */
+    val logo: TenantLogo? = null,
 )
 
 class FirstFacility(val code: String, val nameAr: String, val nameEn: String, val timeZone: String = "Asia/Riyadh")
@@ -298,7 +301,7 @@ class TenantCreation(
         log.info("Tenant {} ({}): in the catalogue as setting_up, with {} address(es) and their sign-in addresses", id, request.shortName, addresses.size)
 
         val instance = try {
-            signIn.create(TenantForSignIn(request.shortName, request.nameEn, request.languages, signInAddresses), request.firstAdmin, request.firstAdminAccess)
+            signIn.create(TenantForSignIn(request.shortName, request.nameEn, request.languages, signInAddresses, request.logo), request.firstAdmin, request.firstAdminAccess)
         } catch (e: Exception) {
             // SignInInstances removes what it made before it gives up.
             throw IllegalStateException("Nothing was created in Zitadel, so the tenant was " + takeOutOfCatalogue(id) + " ${e.message}", e)

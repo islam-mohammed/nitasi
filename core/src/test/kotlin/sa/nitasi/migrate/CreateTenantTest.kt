@@ -145,6 +145,8 @@ class CreateTenantTest {
         assertThat(built.firstFacility.timeZone).isEqualTo("Asia/Riyadh")
         assertThat(built.firstAdmin.email).isEqualTo("admin@synthetic.example")
         assertThat(built.firstAdmin.familyName).isEqualTo("Administrator")
+        // No logo unless one is given.
+        assertThat(built.logo).isNull()
         // A real customer's first administrator gets an invitation, never a password.
         assertThat(built.firstAdminAccess).isEqualTo(FirstAdminAccess.INVITATION)
 
@@ -159,6 +161,25 @@ class CreateTenantTest {
             CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED,
         )
         assertThatThrownBy { CreateTenantOptions.request(noAdmin) }.hasMessage("--admin-email is required")
+    }
+
+    @Test
+    fun `a logo is read from the file the option names, before anything is written`(@org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path) {
+        val file = directory.resolve("clinic.svg").also { java.nio.file.Files.writeString(it, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>") }
+        fun request(logo: String) = CreateTenantOptions.request(
+            CommandOptions.parse(
+                arrayOf(
+                    "--short-name=demo", "--name-ar=عيادة", "--name-en=Clinic", "--database=nitasi_shared_01",
+                    "--facility-code=MAIN", "--facility-name-ar=رئيسية", "--facility-name-en=Main",
+                    "--admin-email=admin@synthetic.example", "--admin-given-name=Synthetic", "--admin-family-name=Administrator",
+                    "--logo=$logo",
+                ),
+                CreateTenantOptions.SINGLE, CreateTenantOptions.REPEATED,
+            ),
+        )
+        assertThat(request(file.toString()).logo!!.contentType).isEqualTo("image/svg+xml")
+        assertThatThrownBy { request(directory.resolve("missing.png").toString()) }.isInstanceOf(Exception::class.java)
+        assertThatThrownBy { request(directory.resolve("clinic.gif").toString()) }.hasMessageContaining("not a .png, .jpg or .svg")
     }
 
     @Test

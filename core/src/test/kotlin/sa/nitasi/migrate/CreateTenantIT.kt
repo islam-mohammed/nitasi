@@ -127,8 +127,31 @@ internal class CreateTenantIT {
 
     private val facility = FirstFacility("MAIN", "المنشأة الرئيسية", "Main facility", "Asia/Riyadh")
 
-    private fun tenant(shortName: String, database: String = cell.shared.database, domains: List<String> = emptyList(), languages: List<String> = listOf("ar", "en")) =
-        NewTenant(shortName, "عيادة $shortName", "Synthetic $shortName", database, languages, domains, firstFacility = facility, firstAdmin = TestSignIn.admin)
+    private fun tenant(shortName: String, database: String = cell.shared.database, domains: List<String> = emptyList(), languages: List<String> = listOf("ar", "en"), logo: TenantLogo? = null) =
+        NewTenant(shortName, "عيادة $shortName", "Synthetic $shortName", database, languages, domains, firstFacility = facility, firstAdmin = TestSignIn.admin, logo = logo)
+
+    /** A 1 by 1 pixel PNG, made up for the tests: a synthetic tenant's logo. */
+    private val logo = TenantLogo(
+        "logo.png", "image/png",
+        Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="),
+    )
+
+    /** A value of the web app's design tokens, read from the file by the test's own way: [name] after the first [after] in it. */
+    private fun token(name: String, after: String = ""): String {
+        val text = Files.readString(Path.of("..", "web", "src", "styles.css"))
+        return Regex("--color-$name: *(#[0-9a-fA-F]{6})").find(text, if (after.isEmpty()) 0 else text.indexOf(after))!!.groupValues[1].lowercase()
+    }
+
+    /** The sign-in pages of the tenant at [host] as a browser asks for them, through the proxy that stands in for the gateway. */
+    private fun signInPage(host: String, path: String, language: String? = null): HttpResponse<String> {
+        val proxy = System.getenv("NITASI_TEST_SIGN_IN_PROXY") ?: "http://127.0.0.1:8180"
+        val request = HttpRequest.newBuilder(java.net.URI.create(proxy + path))
+            .header("Host", "$host:8180")
+            .timeout(Duration.ofSeconds(60))
+        if (language != null) request.header("Accept-Language", language)
+        // HTTP/1.1: the sign-in pages do not take the upgrade to h2c that Java offers by default.
+        return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().send(request.GET().build(), HttpResponse.BodyHandlers.ofString())
+    }
 
     private fun catalogueRows(sql: String, vararg args: Any) = cell.catalogue.asOwner { it.queryForList(sql, *args) }
 
@@ -314,6 +337,59 @@ internal class CreateTenantIT {
         // The tenant's first language is the default of its sign-in pages.
         assertThat(read("/v2/settings").path("defaultLanguage").asString()).isEqualTo("en")
         eventually { assertThat(instancesAt(host)).containsExactly(created.signIn.instanceId) }
+    }
+
+    @Test
+    fun `each instance's sign-in pages have Nitasi's colours from the design tokens, light and dark, and the tenant's logo`() {
+        creation.create(tenant("brand-clinic", logo = logo))
+        creation.create(tenant("plain-clinic"))
+        val token = pages.systemToken()
+        fun branding(host: String) = pages.instance(host, token, "GET", "/v2/settings/branding").path("settings")
+
+        val dark = "@media (prefers-color-scheme: dark)"
+        val branded = branding("brand-clinic.login.$domain")
+        listOf("lightTheme" to "", "darkTheme" to dark).forEach { (theme, after) ->
+            assertThat(branded.path(theme).path("primaryColor").asString()).describedAs("$theme primary").isEqualTo(token("primary", after))
+            assertThat(branded.path(theme).path("backgroundColor").asString()).describedAs("$theme background").isEqualTo(token("canvas", after))
+            assertThat(branded.path(theme).path("fontColor").asString()).describedAs("$theme font").isEqualTo(token("ink", after))
+            assertThat(branded.path(theme).path("warnColor").asString()).describedAs("$theme warning").isEqualTo(token("critical", after))
+            // The tenant's own logo, which the instance serves at its own sign-in address.
+            val logoUrl = branded.path(theme).path("logoUrl").asString()
+            assertThat(logoUrl).describedAs("$theme logo").startsWith("http").contains("brand-clinic.login.$domain")
+            val address = java.net.URI.create(logoUrl)
+            val served = signInPage("brand-clinic.login.$domain", address.rawPath + (address.rawQuery?.let { "?$it" } ?: ""))
+            assertThat(served.statusCode()).describedAs("$theme logo served").isEqualTo(200)
+            assertThat(served.headers().firstValue("Content-Type").orElse("")).startsWith("image/")
+        }
+        // A tenant without a logo shows none, and has the same colours.
+        val plain = branding("plain-clinic.login.$domain")
+        assertThat(plain.path("lightTheme").path("logoUrl").asString()).isEmpty()
+        assertThat(plain.path("lightTheme").path("primaryColor").asString()).isEqualTo(token("primary"))
+    }
+
+    @Test
+    fun `an instance whose first language is Arabic shows its sign-in pages right to left, and English ones left to right`() {
+        creation.create(tenant("arabic-first", languages = listOf("ar", "en")))
+        creation.create(tenant("english-first", languages = listOf("en", "ar")))
+        val arabic = "arabic-first.login.$domain"
+        val english = "english-first.login.$domain"
+        fun html(response: HttpResponse<String>) = Regex("<html[^>]*>").find(response.body())?.value ?: "no <html> in: " + response.body().take(200)
+
+        eventually {
+            // The first language is the default: no choice of the browser is needed.
+            assertThat(html(signInPage(arabic, "/ui/v2/login/loginname"))).contains("lang=\"ar\"").contains("dir=\"rtl\"")
+            assertThat(html(signInPage(english, "/ui/v2/login/loginname"))).contains("lang=\"en\"").contains("dir=\"ltr\"")
+        }
+        // The language of the person's browser, when the instance allows it, decides, and the direction follows.
+        assertThat(html(signInPage(arabic, "/ui/v2/login/loginname", "en"))).contains("lang=\"en\"").contains("dir=\"ltr\"")
+        assertThat(html(signInPage(english, "/ui/v2/login/loginname", "ar"))).contains("lang=\"ar\"").contains("dir=\"rtl\"")
+        // The page itself is in Arabic, not only laid out for it.
+        assertThat(signInPage(arabic, "/ui/v2/login/loginname").body()).containsPattern("[\\u0600-\\u06FF]{3,}")
+        // Two logos on every page: the customer's (a placeholder, as this tenant has none) and Nitasi's.
+        assertThat(signInPage(arabic, "/ui/v2/login/loginname").body()).contains("customer-logo-placeholder").contains("nitasi-logo")
+        // The Accounts page has a way back.
+        assertThat(signInPage(english, "/ui/v2/login/accounts", "en").body()).contains(">Back</span>")
+        assertThat(signInPage(arabic, "/ui/v2/login/accounts").body()).contains("data-testid=\"brand-header\"")
     }
 
     @Test

@@ -183,4 +183,15 @@ tasks.register<Test>("integrationTest") {
     outputs.upToDateWhen { false }
     outputs.cacheIf { false }
     if (useLocalDatabases) environment(localDatabases)
+    // The tests of the sign-in pages name the host they ask for, as a browser does.
+    jvmArgs("-Djdk.httpclient.allowRestrictedHeaders=host")
+}
+
+// The sign-in pages take their colours from the web app's design tokens, the one place where a
+// colour is written (docs/sign-in.md, "The sign-in pages, right to left"). The file is copied into
+// the command, never copied by hand, so there is no second list of colours to keep up to date.
+tasks.processResources {
+    from("../web/src/styles.css") {
+        into("sign-in")
+    }
 }
