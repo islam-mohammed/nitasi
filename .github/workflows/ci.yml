@@ -167,3 +167,7 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+      - name: Tests of the sign-in pages' colour script
+        working-directory: .
+        run: node --test sign-in-pages/tokens.test.mjs

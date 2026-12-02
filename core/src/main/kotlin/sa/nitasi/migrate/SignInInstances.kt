@@ -114,7 +114,14 @@ class SignInSettings(
 class FirstAdmin(val email: String, val givenName: String, val familyName: String)
 
 /** The tenant as its instance needs it: its short name, its languages, and each address with its sign-in address, the Nitasi one first. */
-class TenantForSignIn(val shortName: String, val displayName: String, val languages: List<String>, val signInAddresses: Map<String, String>) {
+class TenantForSignIn(
+    val shortName: String,
+    val displayName: String,
+    val languages: List<String>,
+    val signInAddresses: Map<String, String>,
+    /** Shown on the sign-in pages, light and dark; none if the tenant has not given one. */
+    val logo: TenantLogo? = null,
+) {
     init {
         require(signInAddresses.isNotEmpty()) { "a tenant has at least its Nitasi address" }
     }
@@ -164,7 +171,16 @@ internal class Zitadel(private val settings: SignInSettings, private val clock: 
     /** A call to the instance at [host], as the holder of [token]. */
     fun instance(host: String, token: String, method: String, path: String, body: Any? = null): JsonNode = send(method, path, body, token, host)
 
-    private fun send(method: String, path: String, body: Any?, token: String, instanceHost: String?): JsonNode {
+    /** A file sent to the instance at [host] as a form (Zitadel's assets interface, for the logo). */
+    fun upload(host: String, token: String, path: String, file: TenantLogo): JsonNode {
+        val boundary = "nitasi" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val name = file.fileName.replace('"', '_')
+        val head = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\nContent-Type: ${file.contentType}\r\n\r\n"
+        val body = head.toByteArray() + file.bytes + "\r\n--$boundary--\r\n".toByteArray()
+        return send("POST", path, null, token, host, "multipart/form-data; boundary=$boundary", body)
+    }
+
+    private fun send(method: String, path: String, body: Any?, token: String, instanceHost: String?, contentType: String? = null, raw: ByteArray? = null): JsonNode {
         val builder = HttpRequest.newBuilder(settings.apiUrl.resolve(path))
             .timeout(Duration.ofSeconds(60))
             .header("Authorization", "Bearer $token")
@@ -175,7 +191,10 @@ internal class Zitadel(private val settings: SignInSettings, private val clock: 
             builder.header("x-zitadel-instance-host", instanceHost)
             builder.header("x-zitadel-public-host", instanceHost)
         }
-        if (body != null) {
+        if (raw != null) {
+            builder.header("Content-Type", contentType!!)
+            builder.method(method, HttpRequest.BodyPublishers.ofByteArray(raw))
+        } else if (body != null) {
             builder.header("Content-Type", "application/json")
             builder.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
         } else {
@@ -235,6 +254,9 @@ class SignInInstances internal constructor(
     constructor(settings: SignInSettings) : this(settings, Zitadel(settings), Clock.systemUTC(), Duration.ofSeconds(120))
 
     private val log = LoggerFactory.getLogger(SignInInstances::class.java)
+
+    /** Nitasi's colours, which every instance's sign-in pages take. */
+    private val colours: BrandColours by lazy { BrandColours.fromBuild() }
     private val random = SecureRandom()
 
     /** The name under which a tenant's application key is kept: the catalogue records it, never the key. */
@@ -294,7 +316,7 @@ class SignInInstances internal constructor(
         tenant.signInAddresses.values.drop(1).forEach { domain ->
             zitadel.system("POST", "/system/v1/instances/$instanceId/domains", mapOf("domain" to domain))
         }
-        configure(host, token, tenant.languages)
+        configure(host, token, tenant.languages, tenant.logo)
 
         val project = zitadel.instance(host, token, "POST", "/management/v1/projects", mapOf("name" to "Nitasi")).path("id").asString()
         val application = zitadel.instance(
@@ -371,7 +393,7 @@ class SignInInstances internal constructor(
     }
 
     /** The settings of every instance (docs/sign-in.md, "Settings of every instance"), then read back. */
-    private fun configure(host: String, token: String, languages: List<String>) {
+    private fun configure(host: String, token: String, languages: List<String>, logo: TenantLogo?) {
         fun call(method: String, path: String, body: Any? = null, alreadySo: Int? = null) {
             try {
                 zitadel.instance(host, token, method, path, body)
@@ -428,8 +450,43 @@ class SignInInstances internal constructor(
         call("PUT", "/admin/v1/restrictions", mapOf("disallowPublicOrgRegistration" to true, "allowedLanguages" to mapOf("list" to languages)), alreadySo = FAILED_PRECONDITION)
         // A relative address, so that each sign-in address sends people to its own sign-in pages.
         call("PUT", "/v2/features/instance", mapOf("loginV2" to mapOf("required" to true, "baseUri" to LOGIN_PAGES)))
+        // Branding: Nitasi's colours, from the web app's design tokens, and the tenant's logo. Zitadel keeps
+        // a draft and shows the active policy, so it is activated once all of it is in.
+        call(
+            "PUT", "/admin/v1/policies/label",
+            mapOf(
+                "primaryColor" to colours.of(colours.light, "primary"),
+                "backgroundColor" to colours.of(colours.light, "canvas"),
+                "warnColor" to colours.of(colours.light, "critical"),
+                "fontColor" to colours.of(colours.light, "ink"),
+                "primaryColorDark" to colours.of(colours.dark, "primary"),
+                "backgroundColorDark" to colours.of(colours.dark, "canvas"),
+                "warnColorDark" to colours.of(colours.dark, "critical"),
+                "fontColorDark" to colours.of(colours.dark, "ink"),
+                "hideLoginNameSuffix" to false,
+                // Light or dark as the person's device says.
+                "themeMode" to "THEME_MODE_AUTO",
+            ),
+            alreadySo = FAILED_PRECONDITION,
+        )
+        if (logo != null) {
+            zitadel.upload(host, token, "/assets/v1/instance/policy/label/logo", logo)
+            zitadel.upload(host, token, "/assets/v1/instance/policy/label/logo/dark", logo)
+        }
+        call("POST", "/admin/v1/policies/label/_activate", emptyMap<String, Any>())
 
         fun problems(): List<String> = buildList {
+            // The branding as the sign-in pages read it: the active one.
+            val branding = zitadel.instance(host, token, "GET", "/v2/settings/branding").path("settings")
+            listOf("lightTheme" to colours.light, "darkTheme" to colours.dark).forEach { (theme, expected) ->
+                listOf("primaryColor" to "primary", "backgroundColor" to "canvas", "warnColor" to "critical", "fontColor" to "ink").forEach { (name, token) ->
+                    val found = branding.path(theme).path(name).asString().lowercase()
+                    if (found != colours.of(expected, token)) add("the $theme $name of the sign-in pages is $found, not ${colours.of(expected, token)}")
+                }
+                if ((logo != null) != branding.path(theme).path("logoUrl").asString().isNotEmpty()) {
+                    add(if (logo != null) "the $theme logo is not set" else "a $theme logo is set that was not given")
+                }
+            }
             // Zitadel 4 offers token exchange to every application that is given the grant, and no
             // longer lets it be switched off. The core's application is not given it, and nobody may
             // act as another person.
@@ -509,7 +566,7 @@ class SignInInstances internal constructor(
         const val SESSION_HOURS = 12
 
         /** How long Zitadel's views may take to show a change. */
-        private const val SETTLE_SECONDS = 30L
+        private const val SETTLE_SECONDS = 60L
 
         // The gRPC status codes that Zitadel's answers carry.
         private const val NOT_FOUND = 5

@@ -386,7 +386,7 @@ Set by the command, the same for every tenant, from one place in the code:
 | Languages | The tenant's languages from the catalogue, its first as the default |
 | Registration | Off: no one creates their own account |
 | Token exchange | Off. Zitadel 4 no longer lets it be switched off for an instance (the setting is gone), so the core's application is not given the grant, and the command checks that no one may act as another person (impersonation is off) |
-| Branding | Nitasi's colours and the tenant's logo (step 8) |
+| Branding | Nitasi's colours, read from the web app's design tokens, light and dark, and the tenant's logo ([step 8](#the-sign-in-pages-right-to-left-and-in-nitasis-colours-as-built-step-8)) |
 | Corporate sign-in | None. Connected for a customer when one asks, in its instance only |
 
 ### Setting up a tenant, as built (step 3)
@@ -438,6 +438,52 @@ The command's settings:
 | `NITASI_SIGN_IN_ORIGIN`, `NITASI_TENANT_ORIGIN` | How a sign-in address and a tenant's address are reached: `https://{host}` in production | `http://{host}:8180`, `http://{host}:8080` |
 | `NITASI_SIGN_IN_KEYS_DIR` | Where each tenant's application key is put | `local/generated/sign-in-keys` |
 
+### The sign-in pages, right to left and in Nitasi's colours, as built (step 8)
+
+Zitadel's sign-in pages (Login V2) are Zitadel's own, with one change that is ours
+([decision 4](#decisions)): a patch kept in `sign-in-pages/`, with its own README that says how to
+bring it up to date with each release, and the text to offer it back to Zitadel. At the time of
+writing Zitadel has two open pull requests on the same subject (#12654, one file; #12081, 176 files),
+neither merged; ours builds on the first.
+
+- **Right to left.** The pages' `<html>` takes `lang` and `dir` from the active language: Arabic
+  (and Persian, Hebrew, Urdu) read right to left, every other language as before. The active language
+  is the one the person's browser asks for, when the instance allows it, and otherwise the instance's
+  first language, so an instance whose first language is Arabic opens in Arabic, right to left.
+  Spacing, alignment and positions use the logical classes (`ms-`, `pe-`, `text-start`, `end-`,
+  `rtl:space-x-reverse`), so each mirrors by itself.
+- **Names, codes, numbers and addresses stay left to right.** Every text field is laid out left to
+  right and sits at the reading start of the line, so an email address, a code or a password reads as
+  it is written; the signed-in name, the authenticator URI and the address bar carry `dir="ltr"`.
+- **Colours.** Set in each instance's branding by `SignInInstances.configure`, and read back there:
+  the primary, page, text and warning colours, light and dark, are `primary`, `canvas`, `ink` and
+  `critical` of `web/src/styles.css`. The file is copied into the command by the build
+  (`processResources`); no colour is written in the Kotlin code, and a test reads the file its own
+  way and compares. The theme follows the person's device (`THEME_MODE_AUTO`). Zitadel builds the
+  rest of the palette (hover, borders) from these four.
+- **The logo.** `create-tenant` takes `--logo=<file>`, a PNG, JPEG or SVG of at most 512 KB, and
+  uploads it as the instance's light and dark logo. A tenant without one shows none. The logo is
+  served by the instance at its own sign-in address (`/assets/v1/…`), so the gateway must pass that
+  path as well as the sign-in pages (P1-29).
+- **A password meter and calm rules.** Where a password is chosen: a four-segment meter with a word
+  (weak, fair, good, strong), and the rules as a list that shows a dashed circle until a rule is met
+  and then a check. There is no red cross before the person has typed.
+- **Calm notices.** An error is a soft panel with an icon, an accent on the reading-start edge and the
+  message in ordinary text; a notice is the same in the information colour. Colour never stands alone.
+- **Two logos on every page.** The customer's, from the instance's branding, and Nitasi's, with a
+  tidy placeholder where the customer's is missing. (Nitasi's mark is a stand-in until the brand has one.)
+- **A way back** on the Accounts page; the pages that ask for something already carry a Back button.
+- **Their colours** are `--nitasi-*` CSS variables that `sign-in-pages/tokens.mjs` writes from
+  `web/src/styles.css` at build, so these pages too hold no colour of their own.
+- **How it is built.** `compose.yaml` builds `sign-in-pages/Dockerfile` (about four minutes the
+  first time): the release's source at a pinned commit, the patch, Zitadel's own build, inside the
+  release's own image.
+
+**What this does not do.** The pages' font has no Arabic letters, so the browser draws Arabic in its
+own face; the choice of an Arabic face belongs to the design system (P1-22). A tenant's logo cannot
+yet be changed after setup, except through Zitadel's own console, which customers never reach
+([decision 6](#decisions)). Zitadel's own tests of the pages are not run by our build.
+
 ## Zitadel itself
 
 | Part | As decided |
@@ -470,8 +516,8 @@ The command's settings:
 5. **Zitadel is needed to work.** If it cannot be reached, no one signs in, and signed-in staff are
    refused within 5 minutes. Zitadel runs with several copies (P1-29), and the hospital's
    procedures for working without the system (downtime procedures) cover the rest.
-6. **Our copy of the sign-in pages** lags each Zitadel release by the time it takes to bring it up
-   to date, until Zitadel takes the change. A security release of the pages is brought over within
+6. **Our copy of the sign-in pages** (`sign-in-pages/`, [step 8](#the-sign-in-pages-right-to-left-and-in-nitasis-colours-as-built-step-8))
+   lags each Zitadel release by the time it takes to bring it up to date, until Zitadel takes the change. A security release of the pages is brought over within
    the times of [decision 10](#decisions).
 7. **AGPL-3.0**, until a lawyer has confirmed ([decision 11](#decisions)).
 8. **The core's application keys do not expire, and nothing changes them yet.** Zitadel allows an
@@ -500,6 +546,7 @@ The command's settings:
 | Part | How far it scales | Cost to replace |
 | --- | --- | --- |
 | Zitadel | Instances are rows in one installation, not processes: a new tenant adds no memory. Zitadel's sizing: about 512 MB and under one core per copy, and for its database about one core per 100 requests a second, with 4 cores for the peaks of password checks. Staff sign in a few times a shift, and the re-check is one request per person every 5 minutes, so a cell of a few thousand staff is far below that. Zitadel documents no limit on the number of instances; to be measured (P1-28) | Medium: weeks. The core speaks only standard OpenID Connect. Zitadel's own parts are the setup command's calls and our copy of the sign-in pages. Accounts would move by a new sign-up of each user, because second factors cannot be copied |
+| Our copy of the sign-in pages | The release's own stateless server with a patch that changes what it draws, not how much it serves: more copies are added behind the gateway, about 512 MB and under one core each (Zitadel's sizing). An extra image to build and scan: about 4 minutes uncached, needing GitHub and npm | Low: days. Drop the patch if Zitadel takes it ([sign-in-pages/README.md](../sign-in-pages/README.md)); replacing the pages themselves means writing the sign-in flows (decision 4) |
 | Sealed cookie sessions | No store, so nothing to scale: any copy of the core opens any cookie. A cookie is limited to about 4 KB, enough for what it holds: a session is about 700 characters sealed. One session key should seal no more than 2^32 cookies, which is NIST's limit for AES-GCM with random nonces (SP 800-38D). A session is sealed again every 5 minutes of use, so 5,000 staff at work around the clock reach that in about eight years; the key is changed far more often. No new technology: the JDK's own cipher and signature check, and the JSON reader that Spring Boot brings | Low: days. A store can be put behind `SignInCheck` without changing the rest |
 
 ## Tests that prove it
@@ -520,7 +567,10 @@ The command's settings:
 - **The setup command** (step 3): every failure part-way leaves no instance served and no tenant
   open, as `CreateTenantIT` shows for the catalogue and the database today. Each instance has the
   settings of the table above, read back from Zitadel.
-- **The screens** (steps 7 and 8): in Arabic and in English; right to left in Arabic.
+- **The screens** (steps 7 and 8): in Arabic and in English; right to left in Arabic. For the sign-in
+  pages (step 8), `CreateTenantIT` asks the real pages for an Arabic-first and an English-first
+  instance, with and without the browser's own language, and reads the colours and the logo back
+  from Zitadel as the pages read them; `BrandColoursTest` holds the colours to `styles.css`.
 
 ## Build order
 
