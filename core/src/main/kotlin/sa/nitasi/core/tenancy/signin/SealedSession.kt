@@ -21,7 +21,7 @@ internal sealed interface OpenedSession {
     /** The request carries a session cookie that does not count. */
     data class Refused(val why: Why) : OpenedSession
 
-    /** A session that the core sealed for this address and that is not over. */
+    /** A session that the core sealed for this address, that is not over and not dated ahead of the clock. */
     class Open(val session: Session) : OpenedSession
 
     enum class Why {
@@ -35,6 +35,12 @@ internal sealed interface OpenedSession {
         /** It opens, but it does not hold a session as the core writes one. Only a holder of a session key can make such a cookie. */
         NOT_A_SESSION,
 
+        /**
+         * Its last re-check lies in the future, by more than clocks may differ. A copy of the core
+         * whose clock is ahead sealed it, or a holder of a session key. Worth an alarm either way.
+         */
+        DATED_AHEAD,
+
         /** The session has passed its end, or has gone unused too long. */
         OVER,
 
@@ -47,15 +53,16 @@ internal sealed interface OpenedSession {
 internal class SessionSeal(private val seal: Seal) {
 
     /** [session], sealed for [address]: the address that was signed in at, as the catalogue keeps it. */
-    fun seal(session: Session, address: String): String = seal.seal(Seal.Purpose.SESSION, address, session.write())
+    fun seal(session: Session, address: String): String = seal.seal(session, address)
 
     /**
      * What [sealed] says at [address], the address of the request that carries it, at [now].
      * Never [OpenedSession.None]: a caller that has no cookie does not ask.
      */
     fun open(sealed: String, address: String, now: Instant): OpenedSession {
-        val content = seal.open(Seal.Purpose.SESSION, address, sealed) ?: return OpenedSession.Refused(OpenedSession.Why.DOES_NOT_OPEN)
-        val session = Session.read(content) ?: return OpenedSession.Refused(OpenedSession.Why.NOT_A_SESSION)
+        val opened = seal.open(Seal.Purpose.SESSION, address, sealed) ?: return OpenedSession.Refused(OpenedSession.Why.DOES_NOT_OPEN)
+        val session = Session.read(opened) ?: return OpenedSession.Refused(OpenedSession.Why.NOT_A_SESSION)
+        if (session.isDatedAhead(now)) return OpenedSession.Refused(OpenedSession.Why.DATED_AHEAD)
         if (session.isOver(now)) return OpenedSession.Refused(OpenedSession.Why.OVER)
         return OpenedSession.Open(session)
     }

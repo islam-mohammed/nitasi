@@ -10,11 +10,15 @@ import tools.jackson.databind.json.JsonMapper
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.RSAPublicKey
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /*
  * What the tests of the check of a sign-in share (docs/sign-in.md, "Tests that prove it", step 4).
@@ -150,4 +154,36 @@ internal object SignInCell {
         val answer = CheckedToken.atCallback(token, instance, InstanceKeys.read(instance, zitadel.keyList()), nonce, now)
         return (answer as? TokenAnswer.Counts)?.token ?: throw AssertionError("The token of the test did not pass the check: $answer")
     }
+
+    /**
+     * What the re-check of [session] at [address] brings at [now]: a token of that address's
+     * instance for the session's account and its session of the instance, which passed the
+     * re-check. A session goes on with nothing else.
+     */
+    fun recheckOf(address: String, session: Session, now: Instant): CheckedToken {
+        val instance = instanceOf(address)
+        val zitadel = zitadelOf(instance.tenant)
+        val token = zitadel.token(
+            mapOf(
+                "iss" to instance.issuer, "sub" to session.account, "aud" to listOf(instance.clientId, "348213051230990300"), "azp" to instance.clientId,
+                "iat" to now.epochSecond, "exp" to now.epochSecond + 300, "amr" to listOf("pwd", "otp", "mfa"), "sid" to session.instanceSession,
+            ),
+        )
+        val answer = CheckedToken.atRecheck(token, instance, InstanceKeys.read(instance, zitadel.keyList()), session, now)
+        return (answer as? TokenAnswer.Counts)?.token ?: throw AssertionError("The token of the test did not pass the re-check: $answer")
+    }
+}
+
+/**
+ * What a holder of the session key [key] could seal without the core's code: [content], for the
+ * purpose written as [purpose], at [address]. The seal itself seals nothing as a session but a
+ * session, so the tests of what a key holder could do write the sealed text by hand. This is also
+ * the one place that says how a sealed text is written: a change of that would show here.
+ */
+internal fun sealedByHand(key: ByteArray, purpose: String, address: String, content: ByteArray): String {
+    val nonce = ByteArray(12).also(SecureRandom()::nextBytes)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+    cipher.updateAAD("nitasi sealed v1\n$purpose\n$address".toByteArray(Charsets.UTF_8))
+    return base64Url(byteArrayOf(1) + nonce + cipher.doFinal(content))
 }

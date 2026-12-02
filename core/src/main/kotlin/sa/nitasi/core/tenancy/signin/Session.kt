@@ -15,7 +15,8 @@ import java.time.temporal.ChronoUnit
  * There are three ways to get one, and no other. [begin] makes one from a token that passed the
  * check at the callback, so its tenant is the tenant of the address that was signed in at.
  * [rechecked] makes the next one from a token that passed the re-check for the same session.
- * [read] takes one out of a cookie that the core sealed itself.
+ * [read] takes one out of what a seal of the core's own held ([Seal.Opened]), and only a session
+ * is ever sealed as one ([Seal.seal]).
  */
 internal class Session private constructor(
     val tenant: TenantId,
@@ -49,13 +50,26 @@ internal class Session private constructor(
     fun isOver(now: Instant): Boolean = !now.isBefore(over)
 
     /**
+     * True if the session's last re-check lies later than [now] and the difference allowed between
+     * clocks. No copy of the core with the right time wrote that. Such a session would outlast
+     * both of its limits, so it is not opened. It was made no earlier than it was re-checked, so
+     * this covers a session made in the future too.
+     */
+    fun isDatedAhead(now: Instant): Boolean = recheckedAt.isAfter(now.plus(CLOCK_DIFFERENCE))
+
+    /**
      * This session after a re-check at [now] that the instance accepted: [token] passed
      * [CheckedToken.atRecheck] for this session, and [refreshToken] is the one that the instance
-     * gave in exchange. Its end does not move.
+     * gave in exchange. Its end does not move. Null if the session is over at [now]: a session
+     * that is over stays over, whatever the instance says.
      */
-    fun rechecked(token: CheckedToken, refreshToken: String, now: Instant): Session {
+    fun rechecked(token: CheckedToken, refreshToken: String, now: Instant): Session? {
+        require(token.passed == CheckedToken.Check.RECHECK) { "Not the token of a re-check" }
         require(token.tenant == tenant && token.account == account && token.instanceSession == instanceSession) { "The token is not for this session" }
-        return Session(tenant, account, instanceSession, madeAt, now.truncatedTo(ChronoUnit.SECONDS), endsAt, refreshToken)
+        if (isOver(now)) return null
+        // Never earlier than the last one: this copy's clock may be behind the copy that sealed it.
+        val at = maxOf(recheckedAt, now.truncatedTo(ChronoUnit.SECONDS))
+        return Session(tenant, account, instanceSession, madeAt, at, endsAt, refreshToken)
     }
 
     /** As the cookie holds it, before sealing. */
@@ -82,6 +96,9 @@ internal class Session private constructor(
         /** A session ends after this long without use (decision 7). The instance's refresh tokens last as long unused. */
         val IDLE: Duration = Duration.ofMinutes(SignInInstances.IDLE_MINUTES.toLong())
 
+        /** How far the clocks of two copies of the core may differ: as much as the core's and an instance's. */
+        val CLOCK_DIFFERENCE: Duration = CheckedToken.CLOCK_DIFFERENCE
+
         private const val LONGEST_ID = 200
         private const val LONGEST_REFRESH_TOKEN = 2000
 
@@ -100,17 +117,21 @@ internal class Session private constructor(
          * is the tenant of the address.
          */
         fun begin(token: CheckedToken, refreshToken: String, now: Instant): Session {
+            require(token.passed == CheckedToken.Check.CALLBACK) { "Not the token of a new sign-in" }
             val made = now.truncatedTo(ChronoUnit.SECONDS)
             return Session(token.tenant, token.account, token.instanceSession, made, made, made.plus(LONGEST), refreshToken)
         }
 
         /**
-         * The session that [content] holds, which the core has just taken out of a cookie that it
-         * sealed. Null if it is not a session as the core writes one: a name missing or unknown, a
-         * value of the wrong kind, or times that no session has.
+         * The session that [opened] holds: what the core has just taken out of a cookie that one of
+         * its keys sealed as a session. It takes nothing else, so no session is read from bytes
+         * that did not come out of a seal. Null if what was sealed is not a session as the core
+         * writes one: sealed for another purpose, a name missing or unknown, a value of the wrong
+         * kind, or times that no session has.
          */
-        fun read(content: ByteArray): Session? {
-            val written = StrictJson.objectIn(content) ?: return null
+        fun read(opened: Seal.Opened): Session? {
+            if (opened.purpose != Seal.Purpose.SESSION) return null
+            val written = StrictJson.objectIn(opened.content) ?: return null
             if (written.propertyNames().toSet() != names) return null
             return try {
                 Session(

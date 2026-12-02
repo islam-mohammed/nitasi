@@ -54,6 +54,8 @@ internal class SessionKeys private constructor(
  * How far it goes: with random nonces, one key should seal no more than 2^32 cookies (NIST SP
  * 800-38D). A session is sealed again every five minutes of use, so 5,000 staff at work around the
  * clock reach that in about eight years. The session key is changed far more often than that.
+ * Step 5 also seals a cookie for each sign-in that someone starts, with the same key and as often
+ * as a stranger asks; it must limit that rate or give that purpose a key of its own.
  */
 internal class Seal(private val keys: SessionKeys, private val random: SecureRandom = SecureRandom()) {
 
@@ -66,8 +68,33 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
         SIGN_IN_UNDER_WAY("sign-in-under-way"),
     }
 
+    /**
+     * What a sealed text held, once it has opened, with what it was sealed for. There is one way
+     * to get one, [open]: whoever holds one knows that a key of the core sealed this content for
+     * this purpose. A [Session] is read from nothing else.
+     */
+    class Opened private constructor(val purpose: Purpose, val content: ByteArray) {
+        companion object {
+            /** The opening itself. It is here, and not in [Seal], so that nothing else can make an [Opened]. */
+            fun of(seal: Seal, purpose: Purpose, address: String, sealed: String): Opened? =
+                seal.contentOf(purpose, address, sealed)?.let { Opened(purpose, it) }
+        }
+    }
+
+    /**
+     * [session], sealed at [address]: the address that was signed in at, as the catalogue keeps it.
+     * Nothing but a [Session] is ever sealed as one, so what opens as a session was a session.
+     */
+    fun seal(session: Session, address: String): String = seal(Purpose.SESSION, address, session.write())
+
+    /** [content], which is what the core keeps while a sign-in is under way (step 5), sealed at [address]. */
+    fun sealUnderWay(content: ByteArray, address: String): String = seal(Purpose.SIGN_IN_UNDER_WAY, address, content)
+
+    /** What was sealed into [sealed] for [purpose] at [address], or null if it does not open there. */
+    fun open(purpose: Purpose, address: String, sealed: String): Opened? = Opened.of(this, purpose, address, sealed)
+
     /** [content], sealed for [purpose] at [address], as text that fits in a cookie. */
-    fun seal(purpose: Purpose, address: String, content: ByteArray): String {
+    private fun seal(purpose: Purpose, address: String, content: ByteArray): String {
         val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.ENCRYPT_MODE, keys.sealing, GCMParameterSpec(TAG_BITS, nonce))
@@ -79,7 +106,7 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
     }
 
     /** The content that was sealed into [sealed] for [purpose] at [address], or null if it does not open there. */
-    fun open(purpose: Purpose, address: String, sealed: String): ByteArray? {
+    private fun contentOf(purpose: Purpose, address: String, sealed: String): ByteArray? {
         val bytes = Base64Url.decode(sealed) ?: return null
         if (bytes.size < 1 + NONCE_BYTES + TAG_BITS / 8 || bytes[0] != VERSION) return null
         val binding = binding(purpose, address)

@@ -68,6 +68,7 @@ class CheckedTokenTest {
     fun `a token that the instance of the address signed counts, and the tenant is the address's`() {
         val token = counted(atCallback(zitadelA.token(claims())))
 
+        assertThat(token.passed).isEqualTo(CheckedToken.Check.CALLBACK)
         assertThat(token.tenant).isEqualTo(SignInCell.clinicA)
         assertThat(token.account).isEqualTo(account)
         assertThat(token.instanceSession).isEqualTo(instanceSession)
@@ -111,6 +112,16 @@ class CheckedTokenTest {
         val atOwnAddress = SignInCell.instanceOf(OWN_ADDRESS_A)
         val keysAtOwnAddress = InstanceKeys.read(atOwnAddress, zitadelA.keyList())
         assertThat(refusal(atCallback(zitadelA.token(claims()), keys = keysAtOwnAddress))).isEqualTo(Why.KEYS_OF_ANOTHER_INSTANCE)
+    }
+
+    @Test
+    fun `a token must name the key that signed it, even when the instance lists one key only`() {
+        assertThat(keysOfA.ids).containsExactly(zitadelA.keyId)
+        // Rightly signed by that one key, and in every other way a token that counts.
+        listOf<Any?>(null, "", 402155165764878343, listOf(zitadelA.keyId), "${zitadelA.keyId} ", zitadelA.keyId.dropLast(1)).forEach { name ->
+            val header = mapOf("alg" to "RS256", "kid" to name, "typ" to "JWT")
+            assertThat(refusal(atCallback(zitadelA.token(claims(), header)))).describedAs("kid %s", name).isEqualTo(Why.UNKNOWN_KEY)
+        }
     }
 
     @Test
@@ -421,6 +432,7 @@ class CheckedTokenTest {
 
         // Zitadel repeats the nonce of the sign-in in the tokens of a re-check. With or without it.
         assertThat(counted(atRecheck(again())).account).isEqualTo(account)
+        assertThat(counted(atRecheck(again())).passed).isEqualTo(CheckedToken.Check.RECHECK)
         assertThat(counted(atRecheck(again("nonce" to null))).tenant).isEqualTo(SignInCell.clinicA)
 
         listOf<Any?>("348213051230990501", account + "0", "", null, listOf(account)).forEach { sub ->
@@ -439,6 +451,22 @@ class CheckedTokenTest {
         assertThat(refusal(atRecheck(zitadelA.token(claims())))).describedAs("the token of the sign-in, five minutes and a minute later").isNull()
         assertThat(refusal(CheckedToken.atRecheck(zitadelA.token(claims()), atA, keysOfA, session, now.plusSeconds(360)))).isEqualTo(Why.NOT_IN_DATE)
         assertThat(refusal(atRecheck(again(), keys = InstanceKeys.read(atB, zitadelB.keyList())))).isEqualTo(Why.KEYS_OF_ANOTHER_INSTANCE)
+    }
+
+    @Test
+    fun `a session that is over is not re-checked, whatever the instance answers`() {
+        val session = Session.begin(counted(atCallback(zitadelA.token(claims()))), "refresh-token-1", now)
+        // The instance answers each time with a token that is good in every way.
+        fun atRecheck(at: Instant) =
+            CheckedToken.atRecheck(zitadelA.token(claims("iat" to at.epochSecond, "exp" to at.epochSecond + 300)), atA, keysOfA, session, at)
+
+        // Unused for thirty minutes, to the second.
+        val idle = now.plus(Session.IDLE)
+        counted(atRecheck(idle.minusSeconds(1)))
+        assertThat(refusal(atRecheck(idle))).isEqualTo(Why.SESSION_OVER)
+        // And at its end and after.
+        assertThat(refusal(atRecheck(session.endsAt))).isEqualTo(Why.SESSION_OVER)
+        assertThat(refusal(atRecheck(session.endsAt.plusSeconds(86_400)))).isEqualTo(Why.SESSION_OVER)
     }
 
     @Test

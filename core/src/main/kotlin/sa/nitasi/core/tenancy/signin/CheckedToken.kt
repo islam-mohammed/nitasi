@@ -18,7 +18,7 @@ internal sealed interface TokenAnswer {
     /** It does not count. [why] is for the security log and for the tests; a browser is never told. */
     data class Refused(val why: Why) : TokenAnswer
 
-    /** The rules, in the order in which they are checked; at a re-check, [ANOTHER_TENANT] comes before them all. */
+    /** The rules, in the order in which they are checked; at a re-check, [ANOTHER_TENANT] and [SESSION_OVER] come before them all. */
     enum class Why {
         /** Not written as a signed token: not three parts, not base64url, not JSON, too long, or with an extension the core does not know. */
         NOT_A_TOKEN,
@@ -46,6 +46,9 @@ internal sealed interface TokenAnswer {
 
         /** At a re-check: the session to re-check is not a session of the tenant of the address. */
         ANOTHER_TENANT,
+
+        /** At a re-check: the session to re-check is over already. No token brings it back. */
+        SESSION_OVER,
 
         /** At a re-check: it is for another account than the session's. */
         ANOTHER_ACCOUNT,
@@ -81,6 +84,8 @@ internal sealed interface TokenAnswer {
  * Fetching the token and the key list from the instance is step 5. Until then nothing calls this.
  */
 internal class CheckedToken private constructor(
+    /** Which of the two checks it passed. A session begins with one that passed the first, and goes on with one that passed the second. */
+    val passed: Check,
     /** The tenant of the address whose instance signed the token. */
     val tenant: TenantId,
     /** The account's ID in that instance. */
@@ -91,6 +96,9 @@ internal class CheckedToken private constructor(
     val expiresAt: Instant,
 ) {
     override fun toString() = "a token for account $account of tenant $tenant"
+
+    /** The two checks: of a new sign-in ([atCallback]), and of a session that goes on ([atRecheck]). */
+    enum class Check { CALLBACK, RECHECK }
 
     companion object {
 
@@ -119,7 +127,7 @@ internal class CheckedToken private constructor(
          */
         fun atCallback(token: String, instance: InstanceOfAddress, keys: InstanceKeys, nonce: String, now: Instant): TokenAnswer {
             require(nonce.isNotEmpty()) { "The core sends a nonce with every sign-in" }
-            return check(token, instance, keys, now) { claims ->
+            return check(Check.CALLBACK, token, instance, keys, now) { claims ->
                 val carried = claims.text("nonce")
                 if (carried == null || !MessageDigest.isEqual(carried.toByteArray(Charsets.UTF_8), nonce.toByteArray(Charsets.UTF_8))) TokenAnswer.Why.WRONG_NONCE else null
             }
@@ -129,11 +137,12 @@ internal class CheckedToken private constructor(
          * At the re-check of [session] at the address of [instance]: [token] is the ID token that
          * the instance answered for the session's refresh token. The same rules, except that
          * where a new sign-in must carry the nonce, this must be for the same account and the same
-         * session of the instance.
+         * session of the instance. A session that is over at [now] is not re-checked at all.
          */
         fun atRecheck(token: String, instance: InstanceOfAddress, keys: InstanceKeys, session: Session, now: Instant): TokenAnswer {
             if (session.tenant != instance.tenant) return TokenAnswer.Refused(TokenAnswer.Why.ANOTHER_TENANT)
-            return check(token, instance, keys, now) { claims ->
+            if (session.isOver(now)) return TokenAnswer.Refused(TokenAnswer.Why.SESSION_OVER)
+            return check(Check.RECHECK, token, instance, keys, now) { claims ->
                 when {
                     claims.text("sub") != session.account -> TokenAnswer.Why.ANOTHER_ACCOUNT
                     claims.text("sid") != session.instanceSession -> TokenAnswer.Why.ANOTHER_SESSION
@@ -142,7 +151,7 @@ internal class CheckedToken private constructor(
             }
         }
 
-        private fun check(token: String, instance: InstanceOfAddress, keys: InstanceKeys, now: Instant, proof: (JsonNode) -> TokenAnswer.Why?): TokenAnswer {
+        private fun check(which: Check, token: String, instance: InstanceOfAddress, keys: InstanceKeys, now: Instant, proof: (JsonNode) -> TokenAnswer.Why?): TokenAnswer {
             fun refused(why: TokenAnswer.Why) = TokenAnswer.Refused(why)
 
             // Three parts, each written in the one way that RFC 7515 allows.
@@ -189,7 +198,7 @@ internal class CheckedToken private constructor(
 
             val account = claims.text("sub")?.takeIf { it.isNotEmpty() && it.length <= LONGEST_ID } ?: return refused(TokenAnswer.Why.NO_ACCOUNT)
             val instanceSession = claims.text("sid")?.takeIf { it.isNotEmpty() && it.length <= LONGEST_ID } ?: return refused(TokenAnswer.Why.NO_INSTANCE_SESSION)
-            return TokenAnswer.Counts(CheckedToken(instance.tenant, account, instanceSession, issuedAt, expiresAt))
+            return TokenAnswer.Counts(CheckedToken(which, instance.tenant, account, instanceSession, issuedAt, expiresAt))
         }
 
         /**
