@@ -26,9 +26,17 @@ reached by name, never as `localhost`:
 - http://login.nitasi.localhost:8180 is Nitasi's own instance, where Nitasi's staff set Zitadel
   up (user `admin`, password in `compose.yaml`). Browsers resolve every `*.localhost` name to the
   machine itself.
-- Each tenant gets an instance of its own at a sign-in address under `login.nitasi.localhost`
-  once `create-tenant` makes them (P1-02 step 3).
-- From inside the dev container these addresses do not lead to the proxy yet. How the core
+- Each tenant has an instance of its own, made by `create-tenant`, at its sign-in address, such as
+  http://demo-clinic-a.login.nitasi.localhost:8180.
+- On first start, the `zitadel-keys` container makes the keys of Zitadel's two System API users
+  into `local/generated/zitadel`: `nitasi-setup`, with which `create-tenant` makes instances, and
+  `login-client`, with which the sign-in pages serve every instance. Each tenant's application key
+  goes into `local/generated/sign-in-keys`. Git ignores `local/generated`; delete it together with
+  Zitadel's data (`docker compose down -v`), never alone, or Zitadel no longer knows the keys.
+- `create-tenant` reaches Zitadel past the proxy, at `localhost:8181` (`zitadel:8080` from the dev
+  container), as it would inside the cell. `-Plocal` gives it these settings
+  ([sign-in.md](sign-in.md#setting-up-a-tenant-as-built-step-3)).
+- From inside the dev container the sign-in addresses do not lead to the proxy yet. How the core
   reaches Zitadel is settled with sign-in at the core (P1-02 step 5).
 - Zitadel's master key in `compose.yaml` is a local-only value, agreed by the owner on
   2 December 2026. It cannot be changed once Zitadel has started with it. To start again from
@@ -125,7 +133,11 @@ cd core
 `demo-clinic-a` and `demo-clinic-b` go into the shared database and `demo-hospital-c` into the
 dedicated one, each with a first facility `MAIN`. Their addresses are
 `demo-clinic-a.nitasi.localhost`, `demo-clinic-b.nitasi.localhost` and
-`demo-hospital-c.nitasi.localhost`. A tenant that exists is left alone, so the task can be run again.
+`demo-hospital-c.nitasi.localhost`. Each gets an instance in Zitadel with an administrator `admin`
+whose made-up password the task prints, with the address of the tenant's sign-in pages. Nothing
+keeps the password, so note it; `docker compose down -v` starts everything again from nothing.
+Zitadel must be running. A tenant that exists is left alone, so the task can be run again; one made before
+instances were made gets its instance.
 A real customer is created with `create-tenant` ([tenancy.md](tenancy.md#creating-a-tenant-step-8)).
 Until sign-in exists (P1-02), every address answers its sign-in page and nothing else.
 

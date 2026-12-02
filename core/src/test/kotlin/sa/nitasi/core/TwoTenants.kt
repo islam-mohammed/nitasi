@@ -29,6 +29,7 @@ import sa.nitasi.migrate.FirstFacility
 import sa.nitasi.migrate.MigrationSettings
 import sa.nitasi.migrate.NewTenant
 import sa.nitasi.migrate.TenantCreation
+import sa.nitasi.migrate.TestSignIn
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -85,9 +86,17 @@ internal class TwoTenantCell(private val name: String) {
     }
 
     /** The command that creates a tenant, over this cell and as its owner roles: the code that creates a real customer. */
+    /**
+     * The domain under which each synthetic tenant of this cell has its address. `.test` never leads
+     * anywhere, and the label of the run keeps the sign-in addresses of this cell apart from every
+     * other cell's in Zitadel, which keeps each domain once.
+     */
+    val baseDomain: String = TestSignIn.baseDomain(name)
+
+    /** The command that creates a tenant, over this cell and as its owner roles: the code that creates a real customer. */
     val creation: TenantCreation by lazy {
         val owner = scratch.catalogue.ownerCredential
-        TenantCreation(MigrationSettings(scratch.catalogue.jdbcUrl, owner.user, owner.password), owners, BASE_DOMAIN)
+        TenantCreation(MigrationSettings(scratch.catalogue.jdbcUrl, owner.user, owner.password), owners, baseDomain, TestSignIn.instances())
     }
 
     fun create() {
@@ -98,6 +107,8 @@ internal class TwoTenantCell(private val name: String) {
     }
 
     fun remove() {
+        // The tenants' instances first, while the catalogue still names them.
+        runCatching { TestSignIn.removeInstances(scratch.catalogue, creation.signIn) }
         extraDatabases.forEach { it.remove() }
         scratch.remove()
     }
@@ -108,6 +119,7 @@ internal class TwoTenantCell(private val name: String) {
             NewTenant(
                 shortName = shortName, nameAr = nameAr, nameEn = nameEn, database = database.database,
                 firstFacility = FirstFacility(FIRST_FACILITY_CODE, "المنشأة الرئيسية", "Main facility"),
+                firstAdmin = TestSignIn.admin,
             ),
         )
         return SyntheticTenant(shortName, TenantId.of(made.id), made.addresses.first(), FacilityId(made.facilityId), database).also { created += it }
@@ -207,9 +219,6 @@ internal class TwoTenantCell(private val name: String) {
     }
 
     companion object {
-        /** The domain under which each synthetic tenant has its address. `.test` never leads anywhere. */
-        const val BASE_DOMAIN = "nitasi.test"
-
         /** The code of the first facility that the command gives each tenant here. */
         const val FIRST_FACILITY_CODE = "MAIN"
     }

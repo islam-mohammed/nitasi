@@ -62,6 +62,16 @@ services:
   # set Zitadel up: user admin, password Nitasi-local-only-1. Each tenant gets an instance of its
   # own, at its own sign-in address under login.nitasi.localhost (P1-02 step 3).
   # Zitadel and its sign-in pages always run at the same version.
+  #
+  # The command that creates tenants and the sign-in pages prove themselves to Zitadel's System API
+  # with keys that zitadel-keys makes on first start into local/generated/zitadel, which git
+  # ignores. Nothing secret about them is committed.
+  zitadel-keys:
+    image: postgres:18
+    entrypoint: ["sh", "/local/zitadel-keys.sh"]
+    volumes:
+      - ./local:/local
+
   zitadel-db:
     image: postgres:18
     environment:
@@ -84,8 +94,6 @@ services:
 
   zitadel:
     image: ghcr.io/zitadel/zitadel:v4.21.0
-    # Writes the sign-in pages' token into the shared volume, which needs root in the container.
-    user: "0"
     # Creates its tables on first start, then serves. It reads the master key from ZITADEL_MASTERKEY.
     command: ["start-from-init", "--masterkeyFromEnv"]
     environment:
@@ -104,20 +112,25 @@ services:
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_USERNAME: admin
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: Nitasi-local-only-1
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
-      # A service account for the sign-in pages, whose token Zitadel writes to the shared volume.
-      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /zitadel/bootstrap/login-client.pat
-      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
-      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: Sign-in pages
-      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
-      # The sign-in pages in their own container (Login V2), behind the proxy.
+      # The sign-in pages in their own container (Login V2), behind the proxy. Zitadel's own
+      # addresses for them are relative, so that each instance sends people to the sign-in pages at
+      # its own sign-in address.
       ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "true"
-      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI: http://login.nitasi.localhost:8180/ui/v2/login/
-      ZITADEL_OIDC_DEFAULTLOGINURLV2: http://login.nitasi.localhost:8180/ui/v2/login/login?authRequest=
-      ZITADEL_OIDC_DEFAULTLOGOUTURLV2: http://login.nitasi.localhost:8180/ui/v2/login/logout?post_logout_redirect=
-      ZITADEL_SAML_DEFAULTLOGINURLV2: http://login.nitasi.localhost:8180/ui/v2/login/login?samlRequest=
+      # The System API users and their public keys (zitadel-keys). nitasi-setup, the command that
+      # creates tenants, may make and remove instances and give them domains, but nothing inside them;
+      # login-client, the sign-in pages, may do what signing in needs in every instance.
+      ZITADEL_SYSTEMAPIUSERS: >-
+        {"nitasi-setup":{"Path":"/keys/nitasi-setup.pub.pem"},
+        "login-client":{"Path":"/keys/login-client.pub.pem","Memberships":[{"MemberType":"System","Roles":["IAM_LOGIN_CLIENT"]}]}}
     volumes:
-      - zitadel-bootstrap:/zitadel/bootstrap
+      - ./local/generated/zitadel:/keys:ro
+    # For the command that creates tenants on this machine, which reaches Zitadel as it would inside
+    # the cell, past the proxy. In production nothing outside the cell reaches this port.
+    ports:
+      - "127.0.0.1:8181:8080"
     depends_on:
+      zitadel-keys:
+        condition: service_completed_successfully
       zitadel-db:
         condition: service_healthy
     healthcheck:
@@ -129,18 +142,21 @@ services:
 
   zitadel-login:
     image: ghcr.io/zitadel/zitadel-login:v4.21.0
-    user: "0"
     environment:
       ZITADEL_API_URL: http://zitadel:8080
       NEXT_PUBLIC_BASE_PATH: /ui/v2/login
-      ZITADEL_SERVICE_USER_TOKEN_FILE: /zitadel/bootstrap/login-client.pat
+      # The System API user login-client, which serves every instance. AUDIENCE is Zitadel's own
+      # external address, which its System API tokens name.
+      AUDIENCE: http://login.nitasi.localhost:8180
+      SYSTEM_USER_ID: login-client
+      SYSTEM_USER_PRIVATE_KEY_FILE: /keys/login-client.pem
       # Signs the sign-in pages' own cookie. At least 32 characters.
       ZITADEL_SESSION_COOKIE_SECRET: nitasi-local-only-login-cookie-secret
       # No fixed host: the pages pass on the host the browser asked for, so that each instance is
       # served at its own sign-in address.
       CUSTOM_REQUEST_HEADERS: X-Forwarded-Proto:http
     volumes:
-      - zitadel-bootstrap:/zitadel/bootstrap:ro
+      - ./local/generated/zitadel:/keys:ro
     depends_on:
       zitadel:
         condition: service_healthy
@@ -203,5 +219,3 @@ services:
 volumes:
   s3-data:
   zitadel-db-data:
-  # The sign-in pages' service token, written by Zitadel on its first start.
-  zitadel-bootstrap:

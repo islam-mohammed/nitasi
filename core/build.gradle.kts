@@ -78,6 +78,8 @@ tasks.test {
 val localDatabases: Map<String, String> = run {
     val host = System.getenv("NITASI_DB_HOST") ?: "localhost"
     val password = "nitasi-local-only"
+    // What compose.yaml's services make on first start (local/zitadel-keys.sh). Git ignores it.
+    val generated = file("../local/generated").canonicalFile
     mapOf(
         // The core's login to the catalogue, which lists the tenant databases.
         "NITASI_CATALOGUE_DB_URL" to "jdbc:postgresql://$host:5432/nitasi_catalogue",
@@ -102,6 +104,17 @@ val localDatabases: Map<String, String> = run {
         "NITASI_REGISTER_DB_HOST" to host,
         // The domain under which every development tenant has an address (docs/local-development.md).
         "NITASI_TENANT_BASE_DOMAIN" to "nitasi.localhost",
+        // Each tenant's Zitadel instance (docs/sign-in.md, "Setting up a tenant"). The command
+        // reaches Zitadel past its proxy, as it would inside the cell, with the local-only key of
+        // its System API user. In the dev container Zitadel is reached by name.
+        "NITASI_ZITADEL_API_URL" to (System.getenv("NITASI_ZITADEL_API_URL") ?: "http://localhost:8181"),
+        "NITASI_ZITADEL_AUDIENCE" to "http://login.nitasi.localhost:8180",
+        "NITASI_ZITADEL_SYSTEM_USER" to "nitasi-setup",
+        "NITASI_ZITADEL_SYSTEM_KEY_FILE" to generated.resolve("zitadel/nitasi-setup.pem").path,
+        "NITASI_SIGN_IN_ORIGIN" to "http://{host}:8180",
+        "NITASI_TENANT_ORIGIN" to "http://{host}:8080",
+        // Stands in for the secrets store, which keeps each tenant's application key.
+        "NITASI_SIGN_IN_KEYS_DIR" to generated.resolve("sign-in-keys").path,
         "NITASI_TEST_ADMIN_DB_URL" to "jdbc:postgresql://$host:5432/nitasi",
         "NITASI_TEST_ADMIN_DB_USER" to "nitasi",
         "NITASI_TEST_ADMIN_DB_PASSWORD" to password,

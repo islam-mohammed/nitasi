@@ -253,9 +253,58 @@ Set by the command, the same for every tenant, from one place in the code:
 | Lifetimes | As under [Session life](#session-life) |
 | Languages | The tenant's languages from the catalogue, its first as the default |
 | Registration | Off: no one creates their own account |
-| Token exchange | Off |
-| Branding | Nitasi's colours and the tenant's logo |
+| Token exchange | Off. Zitadel 4 no longer lets it be switched off for an instance (the setting is gone), so the core's application is not given the grant, and the command checks that no one may act as another person (impersonation is off) |
+| Branding | Nitasi's colours and the tenant's logo (step 8) |
 | Corporate sign-in | None. Connected for a customer when one asks, in its instance only |
+
+### Setting up a tenant, as built (step 3)
+
+`create-tenant` takes three more options, all required: `--admin-email`, `--admin-given-name` and
+`--admin-family-name`, the tenant's first administrator. Its steps are those listed
+[above](#setting-up-a-tenant), with these details:
+
+- **Its own key, its own user.** The command proves itself to Zitadel's System API with a key of
+  its own (`nitasi-setup`). That user may make and remove instances and give them domains, and
+  nothing inside them: every instance's own interfaces refuse its token. Inside a new instance, the
+  command acts as a machine user that Zitadel makes with the instance, with a token that expires
+  within the hour. The sign-in pages have a System API user of their own (`login-client`), which may
+  do what signing in needs in every instance.
+- **The instance.** Its domain is the sign-in address of the Nitasi address, and each own domain's
+  sign-in address is added to it. Zitadel also gives every instance a domain of its own making under
+  Zitadel's address, from the instance's name. The command names it `tenant.<short name>`, with a
+  dot, so that this domain can never be a tenant's sign-in address, which has a single label there.
+- **Its settings** are those of the table above, set in one place (`SignInInstances.configure`),
+  then read back: if one is not as the table says, the command stops and removes the instance.
+- **The core's application** uses the authorisation code flow only, proves itself with a key
+  (`private_key_jwt`), never a shared secret, and sends people back only to
+  `/api/sign-in/callback` at each of the tenant's addresses. These are written out in full and matched
+  exactly. Zitadel takes plain-HTTP return addresses only in its development mode, so that mode is
+  on where the tenants' addresses are plain HTTP (developer machines, the pipeline) and off where
+  they are HTTPS. Zitadel makes the key and shows it once. The command writes it into the secrets store as `sign-in-<short name>`, readable by its
+  owner alone where the file system allows, and the catalogue records the instance, the
+  application's client ID and that name (`V4__sign_in_instance.sql`), never the key. The core reads
+  the client ID and the name with the rest of the catalogue. Until the cell's secrets store exists
+  (P1-29), the store is a directory (`NITASI_SIGN_IN_KEYS_DIR`).
+- **The first administrator** is `admin` in the instance's organisation, with the email address
+  given. The command prints a one-time invitation link, valid for 72 hours, by which they choose a
+  password and a second factor; the person running the command hands it over securely. The link is
+  never logged or kept. The synthetic tenants of a developer machine get a made-up password instead,
+  printed by `create-development-tenants`; none is written into the repository.
+- **If something fails**, what was made is removed again, and the message says so: the instance
+  and its key if the tenant's database or the catalogue refuses, and the catalogue's rows if Zitadel
+  refuses or cannot be reached. If removing fails too, the message names the instance that is left,
+  served by no address. A key already in the store under the tenant's name stops the command before
+  it writes anything, so that nothing is overwritten.
+
+The command's settings:
+
+| Setting | What it is | Developer machine and pipeline |
+| --- | --- | --- |
+| `NITASI_ZITADEL_API_URL` | Zitadel inside the cell, past the gateway | `http://localhost:8181` (`http://zitadel:8080` in the dev container) |
+| `NITASI_ZITADEL_AUDIENCE` | Zitadel's own external address, which its System API tokens name | `http://login.nitasi.localhost:8180` |
+| `NITASI_ZITADEL_SYSTEM_USER`, `NITASI_ZITADEL_SYSTEM_KEY_FILE` | The command's System API user, and its private key in PKCS#8 PEM form | `nitasi-setup`, its key made by `zitadel-keys` into `local/generated/zitadel` |
+| `NITASI_SIGN_IN_ORIGIN`, `NITASI_TENANT_ORIGIN` | How a sign-in address and a tenant's address are reached: `https://{host}` in production | `http://{host}:8180`, `http://{host}:8080` |
+| `NITASI_SIGN_IN_KEYS_DIR` | Where each tenant's application key is put | `local/generated/sign-in-keys` |
 
 ## Zitadel itself
 
@@ -276,8 +325,9 @@ Set by the command, the same for every tenant, from one place in the code:
    System API. The answers are those under [Choosing the identity server](#choosing-the-identity-server).
    The core's own check is unaffected: a token still counts only if the instance of the address
    signed it. But an attacker who controls the installation can make such a token.
-2. **The setup command's System API key reaches every instance.** It is kept in the secrets store,
-   used by the command only, and never held by the running core.
+2. **The setup command's System API key reaches every instance.** It cannot act inside one, but
+   it can remove any instance or give it a domain. It is kept in the secrets store, used by the
+   command only, and never held by the running core.
 3. **The session key reaches every tenant.** Whoever holds it could seal a session naming any
    tenant. Such a cookie is still refused at any address other than its tenant's. The key is kept in
    the secrets store, held by the core alone, and can be changed without signing everyone out. It
@@ -292,6 +342,18 @@ Set by the command, the same for every tenant, from one place in the code:
    to date, until Zitadel takes the change. A security release of the pages is brought over within
    the times of [decision 10](#decisions).
 7. **AGPL-3.0**, until a lawyer has confirmed ([decision 11](#decisions)).
+8. **The core's application keys do not expire, and nothing changes them yet.** Zitadel allows an
+   end date; changing a key without stopping sign-in needs the core to hold two at once, which
+   comes with the secrets store (P1-29).
+9. **Administering staff later needs its own way in.** The command's machine user in each instance
+   stops working within the hour. Adding and removing staff (P1-04) will need its own access to
+   each instance.
+10. **Zitadel needs some seconds to know a new instance** (found in step 3). Until then its newer
+    call to add a domain (`AddCustomDomain`) answers success, does not give the instance the domain,
+    and keeps the domain taken even after the instance is removed. The command waits until the new
+    instance answers, then uses the older System API call, which refuses an instance it does not
+    know and whose domains are freed with the instance. Zitadel's searches lag the same way, which
+    the tests allow for.
 
 ## How far it scales and what it costs to replace
 

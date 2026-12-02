@@ -643,11 +643,12 @@ package, so that the core's start-up never finds it and no code in the core can 
 | `--domain` | The customer's own domain, in addition to the Nitasi address. May be given more than once |
 | `--languages` | `ar,en` (default), `en,ar`, `ar` or `en`. The first is the sign-in page's default |
 | `--facility-code`, `--facility-name-ar`, `--facility-name-en`, `--time-zone` | The tenant's first facility. Every tenant has at least one. The time zone defaults to `Asia/Riyadh` |
+| `--admin-email`, `--admin-given-name`, `--admin-family-name` | The tenant's first administrator, who gets a one-time invitation to choose a password and a second factor ([sign-in.md](sign-in.md#setting-up-a-tenant-as-built-step-3)). Required |
 
 Options are read strictly: an unknown one, a word that is not an option, or one given twice stops
 the command before it touches a database. The rules the tables hold (short name, addresses,
-languages, names, facility code, time zone) are checked first, and every problem is named, so a
-mistake is not found half-way.
+languages, names, facility code, time zone, the administrator's email address) are checked
+first, and every problem is named, so a mistake is not found half-way.
 
 What it does, in this order, so that nothing is half-served at any point:
 
@@ -657,21 +658,28 @@ What it does, in this order, so that nothing is half-served at any point:
 2. **In the catalogue, in one transaction:** the tenant as `setting_up`, and its addresses, each
    with the sign-in address that belongs to it ([sign-in.md](sign-in.md#sign-in-addresses-as-built-step-2)).
    A tenant that is being set up is served nowhere; its addresses answer 404.
-3. **In the tenant's database, in one transaction as the owner role:** its `tenant` row with the
+3. **In Zitadel:** the tenant's instance at its sign-in addresses, its settings, the core's
+   application with its key, and the first administrator, whose invitation the command prints. Then,
+   in the catalogue, the instance, the application and the name of its key
+   ([sign-in.md](sign-in.md#setting-up-a-tenant-as-built-step-3), P1-02 step 3).
+4. **In the tenant's database, in one transaction as the owner role:** its `tenant` row with the
    catalogue's ID, its first facility, and the event `FacilityAdded` for it, the same event in
    the same shape that the organisation module writes. Forced row-level security binds the owner
    too, so the tenant is set for the transaction first, as for every role (rule R7).
-4. **In the catalogue:** the tenant becomes `active`. The core serves it from its next reading of
+5. **In the catalogue:** the tenant becomes `active`. The core serves it from its next reading of
    the catalogue, within about a minute.
 
-Two databases cannot share a transaction, so the failures are handled by name:
+Three places cannot share a transaction, so the failures are handled by name:
 
-- If step 3 fails, nothing was written there, and the rows of step 2 are removed again. If that
-  removal fails as well, the message says that the tenant is left as `setting_up`, which is
-  served nowhere, and which rows to remove by hand.
-- If step 4 fails, the tenant exists in both places and is still `setting_up`. The message says
-  so, and to set its status to `active` once the catalogue is reachable. A new run with the same
-  short name is refused by name, so nothing is made twice.
+- If step 3 fails, Zitadel keeps nothing of the tenant (the command removes a half-made instance
+  itself), and the rows of step 2 are removed again.
+- If step 4 fails, nothing was written there. The instance and its key are removed, and the rows of
+  step 2 too. If removing the instance fails, the message names it; no address serves it.
+- In both cases, if removing the rows of step 2 fails as well, the message says that the tenant is
+  left as `setting_up`, which is served nowhere, and which rows to remove by hand.
+- If step 5 fails, the tenant exists in all three places and is still `setting_up`. The message
+  says so, and to set its status to `active` once the catalogue is reachable. A new run with the
+  same short name is refused by name, so nothing is made twice.
 
 **Not built here.** Making the database itself and its logins (P1-29); moving a tenant between
 databases, joining or splitting tenants, and deleting one (not part of P1-01); and the setup
@@ -681,8 +689,8 @@ and in the pipeline.
 
 **Development tenants.** `create-development-tenants` makes the three synthetic tenants of a
 developer machine, with made-up names: `demo-clinic-a` and `demo-clinic-b` in the shared database
-and `demo-hospital-c` in the dedicated one, each with a facility `MAIN`. It refuses to run
-unless `NITASI_REGISTER_DATABASES` names the databases, like the registration, and it leaves a
+and `demo-hospital-c` in the dedicated one, each with a facility `MAIN` and an instance in
+Zitadel whose administrator has a made-up password, which it prints. It refuses to run unless `NITASI_REGISTER_DATABASES` names the databases, like the registration, and it leaves a
 tenant that exists alone. `./gradlew createDevelopmentTenants -Plocal` runs it after `migrate`;
 the addresses are `demo-clinic-a.nitasi.localhost`, which a browser resolves to the machine
 itself. It is not part of `integrationTest`: the tests make their own tenants in scratch databases.

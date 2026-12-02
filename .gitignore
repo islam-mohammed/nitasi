@@ -27,3 +27,7 @@ node_modules/
 *.pem
 *.p12
 *.jks
+
+# What the local services make on first start, such as Zitadel's local-only keys
+# (local/zitadel-keys.sh) and the tenants' application keys. Never committed.
+local/generated/

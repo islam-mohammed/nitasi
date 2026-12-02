@@ -52,10 +52,18 @@ internal data class ListedTenant(
      * to it (docs/sign-in.md). A sign-in for an address is accepted only from this one.
      */
     val signInAddresses: Map<String, String> = emptyMap(),
+    /** The core's application in the tenant's instance, or null if the tenant has none and so cannot be signed in to. */
+    val signInClient: SignInClient? = null,
 ) {
     /** Only an active tenant is served. */
     val isActive: Boolean get() = status == "active"
 }
+
+/**
+ * The core's application in a tenant's Zitadel instance (docs/sign-in.md, "Setting up a tenant"):
+ * its client ID, and the name under which the secrets store keeps its key. Never the key itself.
+ */
+internal data class SignInClient(val clientId: String, val keyName: String)
 
 /** What the sign-in page of a tenant shows, read before anyone signs in (docs/tenancy.md, "Finding the tenant"). */
 internal data class SignInPage(val displayNameAr: String, val displayNameEn: String, val languages: List<String>)
@@ -151,6 +159,7 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
                 """
                 select d.id as database_id, d.kind, d.host, d.port, d.database_name, d.credential_name,
                        t.id as tenant_id, t.status, t.display_name_ar, t.display_name_en, t.languages,
+                       t.sign_in_client_id, t.sign_in_key_name,
                        coalesce((select array_agg(a.host order by a.host) from tenant_address a where a.tenant_id = t.id),
                                 '{}') as addresses,
                        -- In the same order as the addresses, with null where an address has none.
@@ -183,6 +192,8 @@ internal class Catalogue(private val source: HikariDataSource, private val clock
                             databaseId = database,
                             addresses = addresses,
                             signInAddresses = addresses.zip(signIn).mapNotNull { (address, signInAt) -> signInAt?.let { address to it } }.toMap(),
+                            // The catalogue holds both or neither (tenant_sign_in_complete).
+                            signInClient = row.getString("sign_in_client_id")?.let { client -> SignInClient(client, row.getString("sign_in_key_name")) },
                             signInPage = SignInPage(
                                 displayNameAr = row.getString("display_name_ar"),
                                 displayNameEn = row.getString("display_name_en"),
