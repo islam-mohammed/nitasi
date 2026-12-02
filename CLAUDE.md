@@ -90,6 +90,12 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
 - Read the current tenant with `CurrentTenant`. Bind one with `TenantBinder` only in a place
   listed in `TenantBindingPlaces`; adding a place needs the owner's agreement. Work handed to
   another thread has no tenant; let it fail rather than give it one.
+- A sign-in is checked in one place, `sa.nitasi.core.tenancy.signin` (`docs/sign-in.md`, "The
+  check of a sign-in"). The instance comes from the request's address (`InstanceOfAddress.of`), a
+  token counts only through `CheckedToken`, and a session is made only from a token that passed
+  (`Session.begin`) or out of a cookie that the core sealed. Never give these classes another way
+  to be made, never read an issuer, a key or a tenant out of a token to decide whom to trust, and
+  never weaken a rule of the check to make a sign-in pass.
 - Reach the database only through the core's `DataSource`: `JdbcTemplate`, `JdbcClient`,
   `@Transactional`. It is the routing (`docs/tenancy.md`, "The routing, as built"): it gives a
   connection only with a tenant bound, to that tenant's database, and a statement only inside a
