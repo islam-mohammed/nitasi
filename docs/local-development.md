@@ -18,7 +18,7 @@ provider, and every piece of data is synthetic.
 Local user names and passwords are in `compose.yaml`. They are for a laptop only and are not
 secrets. Temporal's dev server keeps its state in memory, so it starts empty after a restart.
 
-**Sign-in.** Zitadel runs as four containers: Zitadel itself, its sign-in pages, a small proxy
+**Sign-in.** (The sign-in pages are Zitadel's own with our right-to-left change, built from `sign-in-pages/` on the first start: about four minutes, then reused.) Zitadel runs as four containers: Zitadel itself, its sign-in pages, a small proxy
 (Caddy) in front of both on port 8180, and Zitadel's own PostgreSQL, kept apart from the tenant
 databases. Zitadel chooses the instance from the host the browser asked for, so it is always
 reached by name, never as `localhost`:
