@@ -7,6 +7,7 @@ import sa.nitasi.core.tenancy.signin.SignInCell.ADDRESS_A
 import sa.nitasi.core.tenancy.signin.SignInCell.ADDRESS_B
 import sa.nitasi.core.tenancy.signin.SignInCell.OWN_ADDRESS_A
 import sa.nitasi.core.tenancy.signin.TokenAnswer.Why
+import java.math.BigInteger
 import java.security.interfaces.RSAPublicKey
 import java.time.Instant
 import java.util.Base64
@@ -245,8 +246,10 @@ class CheckedTokenTest {
         counted(atCallback(zitadelA.token(claims("nbf" to second - 5))))
 
         // A token that does not say, or says it in a way the core does not read, is not in date.
+        // A number too large for any clock is refused like any other, and stops nothing.
+        val tooLarge = BigInteger("99999999999999999999999")
         listOf("exp", "iat").forEach { name ->
-            listOf<Any?>(null, (second + 300).toString(), second + 300.5, -1, Long.MAX_VALUE, listOf(second + 300), true).forEach { value ->
+            listOf<Any?>(null, (second + 300).toString(), second + 300.5, -1, Long.MAX_VALUE, tooLarge, tooLarge.negate(), listOf(second + 300), true).forEach { value ->
                 assertThat(refusal(atCallback(zitadelA.token(claims(name to value))))).describedAs("%s %s", name, value).isEqualTo(Why.NOT_IN_DATE)
             }
         }
@@ -261,7 +264,7 @@ class CheckedTokenTest {
         // with an authenticator code alone, when its sign-in pages' own key asked (seen in step 4).
         val oneFactorOrNone = listOf<Any?>(null, emptyList<String>(), listOf("pwd"), listOf("otp"), listOf("user"), listOf("pwd", "pwd"))
         // And what is not a list that holds the word.
-        val notSaid = listOf<Any?>("mfa", listOf("MFA"), listOf("mfa "), listOf("pwd,mfa"), listOf(listOf("mfa")), mapOf("mfa" to true), 2, true)
+        val notSaid = listOf<Any?>("mfa", listOf("MFA"), listOf("mfa "), listOf("pwd,mfa"), listOf(listOf("mfa")), mapOf("mfa" to true), mapOf("x" to "mfa"), 2, true)
         (oneFactorOrNone + notSaid).forEach { checked ->
             assertThat(refusal(atCallback(zitadelA.token(claims("amr" to checked))))).describedAs("amr %s", checked).isEqualTo(Why.NO_SECOND_FACTOR)
         }
@@ -409,6 +412,40 @@ class CheckedTokenTest {
         )
         written.forEach { content ->
             assertThat(refusal(atCallback(zitadelA.signed(header, content)))).describedAs("content %s", content.takeLast(60)).isEqualTo(Why.NOT_A_TOKEN)
+        }
+    }
+
+    @Test
+    fun `a token is JSON in UTF-8, and in no other encoding`() {
+        val header = json.writeValueAsString(mapOf("alg" to "RS256", "kid" to zitadelA.keyId, "typ" to "JWT"))
+        val content = json.writeValueAsString(claims())
+        counted(atCallback(zitadelA.signedBytes(header.toByteArray(Charsets.UTF_8), content.toByteArray(Charsets.UTF_8))))
+        // Letters beyond ASCII, in UTF-8, are read as any reader reads them.
+        assertThat(counted(atCallback(zitadelA.token(claims("sub" to "حساب-é")))).account).isEqualTo("حساب-é")
+
+        val byteOrderMark = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        // The hyphen of "at_hash", which nothing checks, written in two bytes where UTF-8 allows one only.
+        val overlong = content.toByteArray(Charsets.UTF_8).let { bytes ->
+            val at = content.indexOf("\"made-up\"") + 5
+            bytes.copyOfRange(0, at) + byteArrayOf(0xC0.toByte(), 0xAD.toByte()) + bytes.copyOfRange(at + 1, bytes.size)
+        }
+        val others = mapOf(
+            // The JSON spec once allowed these, and a reader of bytes may still guess them from the first bytes.
+            "the content in UTF-16BE" to (header.toByteArray(Charsets.UTF_8) to content.toByteArray(Charsets.UTF_16BE)),
+            "the content in UTF-16LE" to (header.toByteArray(Charsets.UTF_8) to content.toByteArray(Charsets.UTF_16LE)),
+            "the content in UTF-16, with its mark" to (header.toByteArray(Charsets.UTF_8) to content.toByteArray(Charsets.UTF_16)),
+            "the content in UTF-32BE" to (header.toByteArray(Charsets.UTF_8) to content.toByteArray(charset("UTF-32BE"))),
+            // The header is read before the signature is checked.
+            "the header in UTF-16BE" to (header.toByteArray(Charsets.UTF_16BE) to content.toByteArray(Charsets.UTF_8)),
+            "the header in UTF-32LE" to (header.toByteArray(charset("UTF-32LE")) to content.toByteArray(Charsets.UTF_8)),
+            "the header after a byte-order mark" to (byteOrderMark + header.toByteArray(Charsets.UTF_8) to content.toByteArray(Charsets.UTF_8)),
+            "the content after a byte-order mark" to (header.toByteArray(Charsets.UTF_8) to byteOrderMark + content.toByteArray(Charsets.UTF_8)),
+            // Bytes that are not UTF-8: a letter in Latin-1, and a letter written longer than UTF-8 writes it.
+            "the content in Latin-1" to (header.toByteArray(Charsets.UTF_8) to json.writeValueAsString(claims("sub" to "$account-é")).toByteArray(Charsets.ISO_8859_1)),
+            "a letter written too long" to (header.toByteArray(Charsets.UTF_8) to overlong),
+        )
+        others.forEach { (what, parts) ->
+            assertThat(refusal(atCallback(zitadelA.signedBytes(parts.first, parts.second)))).describedAs(what).isEqualTo(Why.NOT_A_TOKEN)
         }
     }
 

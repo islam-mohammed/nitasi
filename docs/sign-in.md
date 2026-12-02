@@ -181,8 +181,8 @@ no other, so a session's tenant always leads back to an address that the catalog
 | `InstanceOfAddress` | From the request's address, through the catalogue | The instance, its issuer and the core's application come from the address. There is none for an address that the catalogue does not list, a tenant that is not active, an address with no sign-in address, or a tenant with no application |
 | `InstanceKeys` | From the key list that the instance of an address answered | A key list says which instance it was read from, and the check refuses it for any other |
 | `CheckedToken` | From a token that passed the check, at the callback or at a re-check. It says which of the two it passed | Its tenant is the tenant of the address. No token names a tenant |
-| `Seal.Opened` | From a sealed text that a key of the core opens, for the purpose it was sealed for | Whoever holds one knows that the core's key sealed this content, and as what |
-| `Session` | To begin: from a `CheckedToken` of a sign-in. To go on: from a `CheckedToken` of that session's re-check. From a cookie: out of a `Seal.Opened` that was sealed as a session, and nothing but a `Session` is ever sealed as one | The tenant in a session is the tenant of the address that was signed in at. No session is read from bytes that did not come out of a seal |
+| `Seal.Opened` | From a sealed text that a key of a `Seal` opens, for the purpose it was sealed for. What it holds cannot be changed: each reading is a copy | Whoever holds one knows that a key of that seal sealed this content, and as what. That is the core's key when the seal is the core's: code in the module that makes a `Seal` with a key of its own can open what it sealed by hand. No type closes that inside one module; it has to be written on purpose |
+| `Session` | To begin: from a `CheckedToken` of a sign-in. To go on: from a `CheckedToken` of that session's re-check. Either only while that token lasts. From a cookie: out of a `Seal.Opened` that was sealed as a session, and nothing but a `Session` is ever sealed as one, only for an address of its own tenant | The tenant in a session is the tenant of the address that was signed in at. No session is read from bytes that did not come out of a seal |
 
 **The rules for a token**, in the order in which they are checked. Each refusal has a reason of its
 own (`TokenAnswer.Why`), for the security log and never for the browser, and each rule has a test
@@ -190,7 +190,8 @@ that fails when the rule is removed.
 
 1. It is written as a signed token: three parts, each in the one exact form of base64url (no
    padding, no other characters, no loose bits), at most 16 KiB, with a header that is one JSON
-   object and names no extension that a reader must understand (`crit`).
+   object in UTF-8 and names no extension that a reader must understand (`crit`). JSON in UTF-16
+   or UTF-32, or after a byte-order mark, is refused here and wherever the check reads JSON.
 2. Its algorithm is on the core's list, which holds RS256 alone. "No signature" in any spelling, a
    shared secret (HS256 and the like) and every other algorithm are refused. The algorithm that
    checks the signature is written in the code for each name on the list; it is never taken from
@@ -199,7 +200,7 @@ that fails when the rule is removed.
 4. That list holds a key of the name that the token gives. A key, or the address of a key, written
    into the token itself is never read.
 5. That key signed exactly these characters.
-6. Only now is the content read: one JSON object, with each name once.
+6. Only now is the content read: one JSON object in UTF-8, with each name once.
 7. Its issuer is the instance of the address, character for character.
 8. It lists the core's application as an audience. If it says for which application it was issued
    (`azp`), that is the core's; and a token that lists several audiences must say so. Zitadel lists
@@ -213,8 +214,24 @@ that fails when the rule is removed.
 11. It shows that two factors were checked ([decision 7](#decisions)): Zitadel lists what it
     checked (`amr`) and marks a sign-in with a passkey, or with two of password, authenticator app,
     security key and recovery code, as `mfa`. This rule is not in the design above; it was added
-    for what step 4 found, [below](#found-in-step-4-who-enforces-the-second-factor).
+    for what step 4 found, [below](#found-in-step-4-who-enforces-the-second-factor). What it lets
+    through and what it refuses, from the second review and Zitadel's code (`internal/api/oidc/amr.go`
+    at v4.21.0), not yet tried:
+    - A sign-in through a customer's own corporate sign-in, if an instance is ever set up to send
+      people there, is refused unless the person also gives a second factor at Zitadel. Zitadel
+      counts it as one factor and writes nothing for it into `amr`.
+    - "Two factors" is Zitadel's count of methods, not of kinds. Two one-time codes with no
+      password, such as an authenticator code and a code sent by email, count as two
+      (`["otp", "mfa"]`). A recovery code is one more one-time code.
+    - A passkey counts as two factors by itself; a security key alone counts as one. None of these,
+      nor a new user's first sign-in, has been seen in a real token. They belong in the browser
+      tests of steps 5 and 6.
 12. It names an account (`sub`) and the instance's session (`sid`), which signing out must end.
+
+**What a checked token is good for.** A token that passed the check begins a session, or keeps one
+going, while it lasts: until its end and the minute allowed between clocks. After that the token is
+refused by `Session.begin` and gives no next session at `Session.rechecked`. One answer of the
+instance keeps a session going once, at the time it was given; it is not kept and used again later.
 
 **The key list of an instance** keeps only a key that can sign such a token: an RSA key of 2048 to
 8192 bits, with a name, meant for signing, and for RS256 or for no algorithm in particular. Any
@@ -227,13 +244,15 @@ no such key, names two keys alike or is longer than 64 KiB is refused as a whole
   seal is for and the address it was made at are signed with the content without being part of it.
   A cookie that was altered or cut short, sealed with a key that is no longer accepted, made for
   another address, or sealed for another purpose does not open, and nothing tells these apart.
+  A session is sealed only for an address of its own tenant: the seal takes the address as the
+  `InstanceOfAddress` that the catalogue led to, never as text, and refuses one of another tenant.
 - *Two keys* are accepted, and one of them seals. To change the key, every copy of the core is
   first told to accept the new key as well, then to seal with it while still accepting the old one;
   a shift later the old one is dropped.
-- *Opening trusts no one to have kept the rules when sealing.* What opens must hold exactly the
-  members of a session, a tenant ID, and times that a session has: re-checked between its making
-  and its end, and an end at most 12 hours after its making. Otherwise it is refused, which only a
-  holder of a session key can bring about.
+- *Opening trusts no one to have kept the rules when sealing.* What opens must hold, in UTF-8 JSON,
+  exactly the members of a session, a tenant ID, and times that a session has: re-checked between
+  its making and its end, and an end at most 12 hours after its making. Otherwise it is refused,
+  which only a holder of a session key can bring about.
 - *A session is over* at its end, or 30 minutes after its last re-check. A session in use is
   re-checked every 5 minutes, so one that has gone 30 minutes without has not been used. The core
   ends it without asking the instance. A session that is over stays over: it is not re-checked,
@@ -296,16 +315,28 @@ in our copy, that lets a person in with one factor or none is refused by the che
 stop someone who holds the pages' key, who can set up a factor of their own; that is
 [known limit 11](#known-limits).
 
-#### Reviewed by a fresh session
+#### Reviewed by fresh sessions
 
-A session that did not write this step reviewed it on 2 December 2026, as the design asks. It found
-no way for a token, a key list or a cookie of one tenant to count at another tenant's address. What
-it found was put right in the same pull request: a session could be read from any bytes, and
-anything could be sealed as one (now only out of a `Seal.Opened`, and only a `Session` is sealed as
-one); a session dated in the future opened and outlived both limits; a session that was over could
-be re-checked back to life, and a re-check at the 12-hour end failed instead of answering; a
-`CheckedToken` did not say which check it had passed; and one rule had no test (a token that names
-no key). The rest is in the list below.
+Two sessions that did not write this step reviewed it on 2 December 2026, as the design asks, and
+one of them looked again at the answers. Neither found a way for a token, a key list or a cookie of
+one tenant to count at another tenant's address. What they found was put right in the same pull
+request:
+
+- A session could be read from any bytes, and anything could be sealed as one. Now a session is
+  read only out of a `Seal.Opened`, only a `Session` is sealed as one, and only for an address of
+  its own tenant. What a `Seal.Opened` holds can no longer be changed after the opening.
+- A session dated in the future opened and outlived both limits.
+- A session that was over could be re-checked back to life, and a re-check at the 12-hour end
+  failed instead of answering.
+- A `CheckedToken` did not say which check it had passed, and could be used at any time after it
+  ended: a re-check's token kept a session going long after, and a sign-in's token began one hours
+  later.
+- JSON in UTF-16 or UTF-32 was read as well as UTF-8, while the code said that each thing is read
+  one way only. Now only UTF-8 is read.
+- Three rules had no test: a token that names no key, a date too large for any clock (which
+  stopped the check with an error), and `amr` written as an object instead of a list.
+
+The rest is in the list below.
 
 #### Points for step 5
 
@@ -319,14 +350,21 @@ This step does not settle these. Step 5 must, and its pull request should say ho
 2. **The issuer follows the host.** Zitadel names an instance's issuer after the host that the
    request came in on. Inside the cell the core must reach Zitadel so that this is the sign-in
    address, port included, or the issuer will not match.
-3. **A sign-in may come back with nothing asked** (from the review; read from Zitadel's code, not
+3. **A sign-in comes back with nothing asked** (from both reviews; read in Zitadel's code, not yet
    tried). Step 3 lets Zitadel's own session count a password and a second factor as checked for
-   12 hours. A sign-in request that finds such a session may go straight back to the callback. On a
-   shared ward workstation the next person would then be signed in as the nurse who left, and the
-   core's 30 minutes would mean little. To try: sign in at the local Zitadel, start a second
-   sign-in in the same browser, and see whether anything is asked. Likely answers: ask Zitadel to
-   sign the person in afresh (`prompt=login`), a rule in the check on when the person last proved
-   themselves (`auth_time`), or shorter lifetimes in the instance.
+   12 hours. Zitadel's sign-in pages at v4.21.0, the version in use and the base of our copy, send a
+   sign-in request that asks for nothing in particular (no `prompt`) to a session that the browser
+   already has, and straight back to the callback, with no page shown
+   (`apps/login/src/lib/server/flow-initiation.ts`, `handleOIDCFlowInitiation`). On a shared ward
+   workstation the next person would then be signed in as the nurse who left, and the core's 30
+   minutes would mean little. Asking Zitadel to sign the person in afresh (`prompt=login`) does not
+   hold by itself: it travels through the browser, and whoever is at the keyboard can take it out
+   of the address. What holds is a rule in the check on when the person last proved who they are
+   (`auth_time`), which the check does not read today. **So step 5 changes the check**
+   (`CheckedToken.atCallback`), and its reviewer should know that. How recent a proof must be is
+   the owner's decision. Shorter lifetimes in the instance help, and close nothing alone. To try:
+   sign in at the local Zitadel, start a second sign-in in the same browser, and see whether
+   anything is asked.
 4. **A re-check takes any token of the session that is in date** (from the review), even the token
    of the sign-in itself for the five minutes that it lasts, and nothing marks a token as the
    token of a sign-in rather than another token of the same instance. Zitadel's access token is
@@ -343,8 +381,6 @@ This step does not settle these. Step 5 must, and its pull request should say ho
    closing it means changing the routing's code and its tests; that was left out of this step.
    Step 5 passes the routing's own reading and the request's own address
    (`TenantFromAddress.addressOf`), and nothing else.
-7. **The JSON reader also takes UTF-16 and UTF-32** when the bytes say so (from the review). It is
-   harmless here, because one reader reads everything and the bytes are signed or sealed first.
 
 ## Session life
 

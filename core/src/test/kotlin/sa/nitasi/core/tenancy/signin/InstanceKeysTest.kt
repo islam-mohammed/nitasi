@@ -92,6 +92,8 @@ class InstanceKeysTest {
             // A name written twice.
             """{"keys":[],"keys":[${json.writeValueAsString(good)}]}""".toByteArray() to "not a key list",
             """{"keys":[${json.writeValueAsString(good).replaceFirst("{", """{"kty":"RSA",""")}]}""".toByteArray() to "not a key list",
+            // In an encoding other than UTF-8.
+            keyListOf(good).toString(Charsets.UTF_8).toByteArray(Charsets.UTF_16BE) to "not a key list",
             keyListOf() to "no key that the core accepts",
             keyListOf(next.listedKey("use" to "enc")) to "no key that the core accepts",
             // Two keys under one name: nothing says which one signs.

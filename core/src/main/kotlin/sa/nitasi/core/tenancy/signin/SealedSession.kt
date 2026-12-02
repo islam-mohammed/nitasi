@@ -52,8 +52,8 @@ internal sealed interface OpenedSession {
 /** Seals a session into the text of its cookie, and opens it again. */
 internal class SessionSeal(private val seal: Seal) {
 
-    /** [session], sealed for [address]: the address that was signed in at, as the catalogue keeps it. */
-    fun seal(session: Session, address: String): String = seal.seal(session, address)
+    /** [session], sealed for the address that was signed in [at], which is an address of the session's own tenant. */
+    fun seal(session: Session, at: InstanceOfAddress): String = seal.seal(session, at)
 
     /**
      * What [sealed] says at [address], the address of the request that carries it, at [now].

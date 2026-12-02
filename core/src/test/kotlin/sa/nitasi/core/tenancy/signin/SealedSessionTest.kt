@@ -40,9 +40,12 @@ class SealedSessionTest {
     private val plain = Seal(SessionKeys.of(key))
     private val seal = SessionSeal(plain)
 
+    /** Clinic A's address, and the instance it signs in at. */
+    private val atA = SignInCell.instanceOf(ADDRESS_A)
+
     /** The session of someone who signed in at clinic A's address at [now]. */
     private val session = Session.begin(SignInCell.signedInAt(ADDRESS_A, now), refreshToken, now)
-    private val sealed = seal.seal(session, ADDRESS_A)
+    private val sealed = seal.seal(session, atA)
 
     private fun refusal(opened: OpenedSession): Why? = (opened as? OpenedSession.Refused)?.why
 
@@ -72,7 +75,7 @@ class SealedSessionTest {
             assertThat(carried).doesNotContain(it)
         }
         // The same session sealed again reads differently, so two cookies cannot be compared.
-        assertThat(seal.seal(session, ADDRESS_A)).isNotEqualTo(sealed)
+        assertThat(seal.seal(session, atA)).isNotEqualTo(sealed)
         assertThat(sealed).matches("[A-Za-z0-9_-]+").hasSizeLessThan(Seal.LONGEST_SEALED_CHARS)
         // Nor does a log read the refresh token.
         assertThat(session.toString()).doesNotContain(refreshToken).contains(session.account)
@@ -126,7 +129,7 @@ class SealedSessionTest {
         val changed = SessionSeal(Seal(SessionKeys.of(sealing = newer, alsoAccepted = older)))
         assertThat(open(accepting.open(sealed, ADDRESS_A, now)).account).isEqualTo(session.account)
         assertThat(open(changed.open(sealed, ADDRESS_A, now)).account).isEqualTo(session.account)
-        val sealedWithNewer = changed.seal(session, ADDRESS_A)
+        val sealedWithNewer = changed.seal(session, atA)
         assertThat(open(accepting.open(sealedWithNewer, ADDRESS_A, now)).account).isEqualTo(session.account)
         // A core that knows the older key only cannot open what the newer one sealed.
         assertThat(refusal(seal.open(sealedWithNewer, ADDRESS_A, now))).isEqualTo(Why.DOES_NOT_OPEN)
@@ -171,7 +174,7 @@ class SealedSessionTest {
         val end = now.plus(Duration.ofHours(12))
         // In use to the last: re-checked ten minutes before the end.
         val used = usedUntil(end.minus(Duration.ofMinutes(10)))
-        val cookie = seal.seal(used, ADDRESS_A)
+        val cookie = seal.seal(used, atA)
         assertThat(used.endsAt).isEqualTo(end)
         assertThat(used.recheckedAt).isEqualTo(end.minus(Duration.ofMinutes(10)))
 
@@ -205,7 +208,7 @@ class SealedSessionTest {
         // is given it. Its times would carry it past both of its limits.
         fun madeAhead(by: Duration): String {
             val ahead = now.plus(by)
-            return seal.seal(Session.begin(SignInCell.signedInAt(ADDRESS_A, ahead), refreshToken, ahead), ADDRESS_A)
+            return seal.seal(Session.begin(SignInCell.signedInAt(ADDRESS_A, ahead), refreshToken, ahead), atA)
         }
         // A minute is allowed between clocks, and no more.
         open(seal.open(madeAhead(Duration.ofSeconds(60)), ADDRESS_A, now))
@@ -242,7 +245,7 @@ class SealedSessionTest {
 
         assertThat(used.recheckedAt).isEqualTo(session.recheckedAt)
         assertThat(used.refreshToken).isEqualTo("refresh-token-2")
-        open(seal.open(seal.seal(used, ADDRESS_A), ADDRESS_A, behind))
+        open(seal.open(seal.seal(used, atA), ADDRESS_A, behind))
     }
 
     @Test
@@ -261,7 +264,7 @@ class SealedSessionTest {
         assertThat(used.recheckedAt).isEqualTo(recheckedAt)
         assertThat(used.endsAt).isEqualTo(session.endsAt)
         assertThat(used.over).isEqualTo(now.plus(Duration.ofMinutes(55)))
-        assertThat(open(seal.open(seal.seal(used, ADDRESS_A), ADDRESS_A, idle.plusSeconds(600))).recheckedAt).isEqualTo(recheckedAt)
+        assertThat(open(seal.open(seal.seal(used, atA), ADDRESS_A, idle.plusSeconds(600))).recheckedAt).isEqualTo(recheckedAt)
     }
 
     @Test
@@ -315,8 +318,65 @@ class SealedSessionTest {
         elsewhere.forEach { address ->
             assertThat(refusal(seal.open(sealed, address, now))).describedAs(address).isEqualTo(Why.DOES_NOT_OPEN)
         }
-        // And one sealed for another address does not open at this one.
-        assertThat(refusal(seal.open(seal.seal(session, ADDRESS_B), ADDRESS_A, now))).isEqualTo(Why.DOES_NOT_OPEN)
+        // And one sealed at the tenant's other address opens there, and not at this one.
+        val atOwnAddress = seal.seal(session, SignInCell.instanceOf(OWN_ADDRESS_A))
+        assertThat(open(seal.open(atOwnAddress, OWN_ADDRESS_A, now)).tenant).isEqualTo(SignInCell.clinicA)
+        assertThat(refusal(seal.open(atOwnAddress, ADDRESS_A, now))).isEqualTo(Why.DOES_NOT_OPEN)
+    }
+
+    @Test
+    fun `a session is sealed only for an address of its own tenant`() {
+        listOf(ADDRESS_B, ADDRESS_HOSPITAL).forEach { address ->
+            assertThatThrownBy { seal.seal(session, SignInCell.instanceOf(address)) }
+                .describedAs(address)
+                .isInstanceOf(IllegalArgumentException::class.java)
+                .hasMessage("A session is sealed only for an address of its own tenant")
+        }
+        val ofClinicB = Session.begin(SignInCell.signedInAt(ADDRESS_B, now), refreshToken, now)
+        assertThatThrownBy { seal.seal(ofClinicB, atA) }.isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(open(seal.open(seal.seal(ofClinicB, SignInCell.instanceOf(ADDRESS_B)), ADDRESS_B, now)).tenant).isEqualTo(SignInCell.clinicB)
+    }
+
+    @Test
+    fun `what a seal held cannot be changed once it has been opened`() {
+        val opened = plain.open(Seal.Purpose.SESSION, ADDRESS_A, sealed)!!
+        assertThat(Session.read(opened)!!.tenant).isEqualTo(SignInCell.clinicA)
+
+        // Whoever is handed the content writes over it with a session of clinic B.
+        val forB = Session.begin(SignInCell.signedInAt(ADDRESS_B, now), "r", now).write()
+        val handed = opened.content
+        handed.fill(' '.code.toByte())
+        forB.copyInto(handed)
+        assertThat(Session.read(plain.open(Seal.Purpose.SESSION, ADDRESS_A, sealed)!!)!!.tenant).isEqualTo(SignInCell.clinicA)
+
+        // What is read from the opened seal afterwards is still what was sealed.
+        assertThat(opened.content).isEqualTo(session.write()).isNotSameAs(handed)
+        assertThat(Session.read(opened)!!.tenant).isEqualTo(SignInCell.clinicA)
+    }
+
+    @Test
+    fun `a token that passed its check keeps a session going while it lasts, and not later`() {
+        // The token of a sign-in at nine ends five minutes later; clocks may differ by a minute.
+        val signIn = SignInCell.signedInAt(ADDRESS_A, now)
+        assertThat(signIn.expiresAt).isEqualTo(now.plusSeconds(300))
+        assertThat(Session.begin(signIn, refreshToken, now.plusSeconds(359)).madeAt).isEqualTo(now.plusSeconds(359))
+        listOf(now.plusSeconds(360), now.plus(Duration.ofHours(6))).forEach { later ->
+            assertThatThrownBy { Session.begin(signIn, refreshToken, later) }.describedAs("%s", later).hasMessage("The token of the sign-in has ended")
+        }
+
+        // The re-check at 09:05 brings a token that ends at 09:10. It keeps the session going then,
+        // and is no answer of the instance at 09:30, at 09:55 or at 10:20.
+        val at0905 = now.plusSeconds(300)
+        val checked = SignInCell.recheckOf(ADDRESS_A, session, at0905)
+        assertThat(checked.expiresAt).isEqualTo(at0905.plusSeconds(300))
+        val used = session.rechecked(checked, "refresh-token-2", at0905)!!
+        assertThat(used.rechecked(checked, "refresh-token-2", at0905.plusSeconds(359))).isNotNull()
+        assertThat(used.rechecked(checked, "refresh-token-2", at0905.plusSeconds(360))).isNull()
+        listOf(25L, 50L, 75L).forEach { minutes ->
+            val later = at0905.plus(Duration.ofMinutes(minutes))
+            assertThat(used.isOver(later)).describedAs("the session over at %s", later).isEqualTo(minutes > 25)
+            assertThat(used.rechecked(checked, "refresh-token-2", later)).describedAs("re-checked at %s", later).isNull()
+        }
     }
 
     @Test
@@ -397,6 +457,9 @@ class SealedSessionTest {
             sealedText(json.writeValueAsString(good) + json.writeValueAsString(good)),
             // A name written twice.
             sealedText(json.writeValueAsString(good).dropLast(1) + ""","tenant":"${SignInCell.clinicB}"}"""),
+            // The same session in an encoding other than UTF-8.
+            sealedByHand(key, "session", ADDRESS_A, json.writeValueAsString(good).toByteArray(Charsets.UTF_16BE)),
+            sealedByHand(key, "session", ADDRESS_A, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + json.writeValueAsBytes(good)),
         )
         notSessions.forEachIndexed { number, cookie ->
             assertThat(refusal(seal.open(cookie, ADDRESS_A, now))).describedAs("cookie %d", number).isEqualTo(Why.NOT_A_SESSION)

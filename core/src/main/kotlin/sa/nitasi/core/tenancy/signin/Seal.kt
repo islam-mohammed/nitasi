@@ -70,10 +70,18 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
 
     /**
      * What a sealed text held, once it has opened, with what it was sealed for. There is one way
-     * to get one, [open]: whoever holds one knows that a key of the core sealed this content for
-     * this purpose. A [Session] is read from nothing else.
+     * to get one, [open]: whoever holds one knows that a key of the seal that opened it sealed
+     * this content for this purpose. A [Session] is read from nothing else.
+     *
+     * That is a key of that seal, which is the core's only if the seal is the core's: code that
+     * makes a seal with a key of its own can open what it sealed by hand. No type closes that
+     * inside one module; it has to be written on purpose.
      */
-    class Opened private constructor(val purpose: Purpose, val content: ByteArray) {
+    class Opened private constructor(val purpose: Purpose, private val held: ByteArray) {
+
+        /** What the seal held. A copy each time, so nothing done to it changes what is read from this later. */
+        val content: ByteArray get() = held.copyOf()
+
         companion object {
             /** The opening itself. It is here, and not in [Seal], so that nothing else can make an [Opened]. */
             fun of(seal: Seal, purpose: Purpose, address: String, sealed: String): Opened? =
@@ -82,10 +90,14 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
     }
 
     /**
-     * [session], sealed at [address]: the address that was signed in at, as the catalogue keeps it.
-     * Nothing but a [Session] is ever sealed as one, so what opens as a session was a session.
+     * [session], sealed for the address that was signed in [at]. Nothing but a [Session] is ever
+     * sealed as one, so what opens as a session was a session; and it is sealed only for an
+     * address that the catalogue leads from to the session's own tenant, never for any text.
      */
-    fun seal(session: Session, address: String): String = seal(Purpose.SESSION, address, session.write())
+    fun seal(session: Session, at: InstanceOfAddress): String {
+        require(session.tenant == at.tenant) { "A session is sealed only for an address of its own tenant" }
+        return seal(Purpose.SESSION, at.address, session.write())
+    }
 
     /** [content], which is what the core keeps while a sign-in is under way (step 5), sealed at [address]. */
     fun sealUnderWay(content: ByteArray, address: String): String = seal(Purpose.SIGN_IN_UNDER_WAY, address, content)

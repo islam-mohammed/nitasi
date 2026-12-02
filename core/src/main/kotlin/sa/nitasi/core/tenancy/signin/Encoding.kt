@@ -5,13 +5,19 @@ import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.DeserializationFeature
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.time.Instant
 import java.util.Base64
 
 /*
  * How the check of a sign-in reads what comes from outside (docs/sign-in.md, "The check of a
- * sign-in"): a token, a key list, a cookie. Each is read in one way only, and anything written
- * another way is refused, so that no two readers can ever disagree about what a text says.
+ * sign-in"): a token, a key list, a cookie. Each is read by one reader here, and strictly: base64
+ * written in one way only, JSON in UTF-8 only, each name once, nothing after the object. Whatever
+ * is written in a way that readers take differently is refused, so that what the check reads is
+ * what any other reader of the same text reads. The freedoms that every JSON reader takes alike
+ * remain: spaces, the order of the names, a letter written as an escape.
  */
 
 /** Base64 for web addresses without padding, as tokens are written (RFC 7515). */
@@ -37,7 +43,7 @@ internal object Base64Url {
     }
 }
 
-/** JSON read strictly: one object, each name once, nothing after it. */
+/** JSON read strictly: UTF-8, one object, each name once, nothing after it. */
 internal object StrictJson {
 
     private val mapper: JsonMapper = JsonMapper.builder()
@@ -47,15 +53,33 @@ internal object StrictJson {
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build()
 
-    /** The JSON object that [bytes] hold, or null if they hold anything else. */
-    fun objectIn(bytes: ByteArray): JsonNode? =
-        try {
-            mapper.readTree(bytes).takeIf { it.isObject }
+    /** The JSON object that [bytes] hold in UTF-8, or null if they hold anything else. */
+    fun objectIn(bytes: ByteArray): JsonNode? {
+        val text = utf8(bytes) ?: return null
+        return try {
+            mapper.readTree(text).takeIf { it.isObject }
         } catch (_: JacksonException) {
             null
         }
+    }
 
     fun write(value: Map<String, Any>): ByteArray = mapper.writeValueAsBytes(value)
+
+    /**
+     * [bytes] read as UTF-8, which is how JSON is sent (RFC 8259), or null if they are not UTF-8.
+     * Jackson, given the bytes, would also take UTF-16 and UTF-32, guessed from the first bytes,
+     * and skip a byte-order mark. Given the text, it does neither: a mark is a character that it
+     * refuses, as the tests show.
+     */
+    private fun utf8(bytes: ByteArray): String? =
+        try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
 }
 
 /** The text under [name], or null if there is none or it is not text. */

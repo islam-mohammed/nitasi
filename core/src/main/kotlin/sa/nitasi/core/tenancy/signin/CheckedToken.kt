@@ -97,6 +97,13 @@ internal class CheckedToken private constructor(
 ) {
     override fun toString() = "a token for account $account of tenant $tenant"
 
+    /**
+     * True while the token may still be acted on: until its end and the minute allowed between
+     * clocks, as in the check itself. A token that passed the check is good for a session then,
+     * not for ever after.
+     */
+    fun isInDate(now: Instant): Boolean = now.isBefore(expiresAt.plus(CLOCK_DIFFERENCE))
+
     /** The two checks: of a new sign-in ([atCallback]), and of a session that goes on ([atRecheck]). */
     enum class Check { CALLBACK, RECHECK }
 

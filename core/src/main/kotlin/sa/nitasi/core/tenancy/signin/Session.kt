@@ -14,9 +14,9 @@ import java.time.temporal.ChronoUnit
  *
  * There are three ways to get one, and no other. [begin] makes one from a token that passed the
  * check at the callback, so its tenant is the tenant of the address that was signed in at.
- * [rechecked] makes the next one from a token that passed the re-check for the same session.
- * [read] takes one out of what a seal of the core's own held ([Seal.Opened]), and only a session
- * is ever sealed as one ([Seal.seal]).
+ * [rechecked] makes the next one from a token that passed the re-check for the same session. Both
+ * take the token only while it lasts. [read] takes one out of what a seal held ([Seal.Opened]),
+ * and only a session is ever sealed as one, at an address of its own tenant ([Seal.seal]).
  */
 internal class Session private constructor(
     val tenant: TenantId,
@@ -52,7 +52,7 @@ internal class Session private constructor(
     /**
      * True if the session's last re-check lies later than [now] and the difference allowed between
      * clocks. No copy of the core with the right time wrote that. Such a session would outlast
-     * both of its limits, so it is not opened. It was made no earlier than it was re-checked, so
+     * both of its limits, so it is not opened. It was made no later than it was re-checked, so
      * this covers a session made in the future too.
      */
     fun isDatedAhead(now: Instant): Boolean = recheckedAt.isAfter(now.plus(CLOCK_DIFFERENCE))
@@ -60,13 +60,15 @@ internal class Session private constructor(
     /**
      * This session after a re-check at [now] that the instance accepted: [token] passed
      * [CheckedToken.atRecheck] for this session, and [refreshToken] is the one that the instance
-     * gave in exchange. Its end does not move. Null if the session is over at [now]: a session
-     * that is over stays over, whatever the instance says.
+     * gave in exchange. Its end does not move. Null if there is no next session: this one is over
+     * at [now], and a session that is over stays over, whatever the instance says; or [token]
+     * has ended by [now], because one answer of the instance keeps a session going while that
+     * answer lasts, and not later.
      */
     fun rechecked(token: CheckedToken, refreshToken: String, now: Instant): Session? {
         require(token.passed == CheckedToken.Check.RECHECK) { "Not the token of a re-check" }
         require(token.tenant == tenant && token.account == account && token.instanceSession == instanceSession) { "The token is not for this session" }
-        if (isOver(now)) return null
+        if (isOver(now) || !token.isInDate(now)) return null
         // Never earlier than the last one: this copy's clock may be behind the copy that sealed it.
         val at = maxOf(recheckedAt, now.truncatedTo(ChronoUnit.SECONDS))
         return Session(tenant, account, instanceSession, madeAt, at, endsAt, refreshToken)
@@ -114,10 +116,12 @@ internal class Session private constructor(
         /**
          * The session of a person who has just signed in: [token] passed [CheckedToken.atCallback],
          * and [refreshToken] came with it from the same instance. The tenant is the token's, which
-         * is the tenant of the address.
+         * is the tenant of the address. [now] is still within the token's lifetime: a session
+         * begins at the callback that checked the token, never later from a token kept since.
          */
         fun begin(token: CheckedToken, refreshToken: String, now: Instant): Session {
             require(token.passed == CheckedToken.Check.CALLBACK) { "Not the token of a new sign-in" }
+            require(token.isInDate(now)) { "The token of the sign-in has ended" }
             val made = now.truncatedTo(ChronoUnit.SECONDS)
             return Session(token.tenant, token.account, token.instanceSession, made, made, made.plus(LONGEST), refreshToken)
         }

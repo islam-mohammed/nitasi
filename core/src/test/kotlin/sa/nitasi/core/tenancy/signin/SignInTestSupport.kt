@@ -66,7 +66,11 @@ internal class TestInstance(val keyId: String = "402155165764878343", bits: Int 
         signed(json.writeValueAsString(header.filterValues { it != null }), json.writeValueAsString(claims.filterValues { it != null }))
 
     /** A token whose two parts are exactly [header] and [content], signed with [key] by the JDK's [algorithm]. */
-    fun signed(header: String, content: String, key: PrivateKey = keys.private, algorithm: String = "SHA256withRSA"): String {
+    fun signed(header: String, content: String, key: PrivateKey = keys.private, algorithm: String = "SHA256withRSA"): String =
+        signedBytes(header.toByteArray(Charsets.UTF_8), content.toByteArray(Charsets.UTF_8), key, algorithm)
+
+    /** A token whose two parts are exactly the bytes [header] and [content], in whatever encoding they are written. */
+    fun signedBytes(header: ByteArray, content: ByteArray, key: PrivateKey = keys.private, algorithm: String = "SHA256withRSA"): String {
         val signedPart = base64Url(header) + "." + base64Url(content)
         val signature = Signature.getInstance(algorithm).run {
             initSign(key)
