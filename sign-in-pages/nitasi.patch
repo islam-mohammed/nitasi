@@ -1,8 +1,93 @@
+diff --git a/apps/login/locales/ar.json b/apps/login/locales/ar.json
+index 8959eca..e4e0540 100644
+--- a/apps/login/locales/ar.json
++++ b/apps/login/locales/ar.json
+@@ -132,7 +132,8 @@
+       "hasLowercase": "يجب أن تتضمن حرفاً صغيراً.",
+       "equals": "تأكيد كلمة المرور متطابق.",
+       "matches": "مطابق",
+-      "doesNotMatch": "غير مطابق"
++      "doesNotMatch": "غير مطابق",
++      "pending": "لم يتحقق بعد"
+     },
+     "errors": {
+       "noHostFound": "لم يتم العثور على مضيف",
+@@ -155,6 +156,14 @@
+       "passwordVerificationTooOld": "التحقق من كلمة المرور قديم جدًا. يرجى التحقق من كلمة المرور مرة أخرى.",
+       "passwordResetNotAllowed": "إعادة تعيين كلمة المرور غير مسموح بها. اتصل بالمسؤول لمزيد من المعلومات.",
+       "localAuthenticationNotAllowed": "المصادقة المحلية غير مسموح بها! اتصل بالمسؤول لمزيد من المعلومات."
++    },
++    "strength": {
++      "title": "قوة كلمة المرور",
++      "empty": "لم تُكتب بعد",
++      "weak": "ضعيفة",
++      "fair": "مقبولة",
++      "good": "جيدة",
++      "strong": "قوية"
+     }
+   },
+   "idp": {
+@@ -496,5 +505,10 @@
+     "couldNotClearSession": "تعذر إنهاء الجلسة. يرجى المحاولة مرة أخرى.",
+     "secondFactorRequired": "قم بتأكيد العامل الثاني أولاً لإعداد طريقة مصادقة جديدة.",
+     "authenticatorNotAllowed": "طريقة المصادقة هذه غير مسموح بها لمؤسستك."
++  },
++  "nitasi": {
++    "nitasiLogo": "نتاسي",
++    "customerLogo": "شعار مؤسستك",
++    "customerLogoMissing": "سيظهر شعار مؤسستك هنا"
+   }
+ }
+diff --git a/apps/login/locales/en.json b/apps/login/locales/en.json
+index 4179162..a156065 100644
+--- a/apps/login/locales/en.json
++++ b/apps/login/locales/en.json
+@@ -132,7 +132,8 @@
+       "hasLowercase": "Must include a lowercase letter.",
+       "equals": "Password confirmation matched.",
+       "matches": "Matches",
+-      "doesNotMatch": "Doesn't match"
++      "doesNotMatch": "Doesn't match",
++      "pending": "Not yet"
+     },
+     "errors": {
+       "noHostFound": "No host found",
+@@ -155,6 +156,14 @@
+       "passwordVerificationTooOld": "Password verification is too old. Please verify your password again.",
+       "passwordResetNotAllowed": "Password reset is not allowed. Contact your administrator for more information.",
+       "localAuthenticationNotAllowed": "Local authentication is not allowed! Contact your administrator for more information."
++    },
++    "strength": {
++      "title": "Password strength",
++      "empty": "Not entered yet",
++      "weak": "Weak",
++      "fair": "Fair",
++      "good": "Good",
++      "strong": "Strong"
+     }
+   },
+   "idp": {
+@@ -497,5 +506,10 @@
+     "couldNotClearSession": "Could not end the session. Please try again.",
+     "secondFactorRequired": "Verify your second factor first to set up a new authentication method.",
+     "authenticatorNotAllowed": "This authentication method is not allowed for your organization."
++  },
++  "nitasi": {
++    "nitasiLogo": "Nitasi",
++    "customerLogo": "Your organisation's logo",
++    "customerLogoMissing": "Your organisation's logo will appear here"
+   }
+ }
 diff --git a/apps/login/src/app/(login)/accounts/page.tsx b/apps/login/src/app/(login)/accounts/page.tsx
-index ba4c93b..df4ff72 100644
+index ba4c93b..3d2bab3 100644
 --- a/apps/login/src/app/(login)/accounts/page.tsx
 +++ b/apps/login/src/app/(login)/accounts/page.tsx
-@@ -120,7 +120,7 @@ export default async function Page(props: { searchParams: Promise<Record<string
+@@ -1,3 +1,4 @@
++import { BackButton } from "@/components/back-button";
+ import { DynamicTheme } from "@/components/dynamic-theme";
+ import { SessionsList } from "@/components/sessions-list";
+ import { Translated } from "@/components/translated";
+@@ -120,7 +121,7 @@ export default async function Page(props: { searchParams: Promise<Record<string
            <SessionsList sessions={sessions} requestId={requestId} />
            <Link href={`/loginname?` + params}>
              <div className="flex flex-row items-center rounded-md px-4 py-3 transition-all hover:bg-black/10 dark:hover:bg-white/10">
@@ -11,6 +96,92 @@ index ba4c93b..df4ff72 100644
                  <UserPlusIcon className="h-5 w-5" />
                </div>
                <span className="text-sm">
+@@ -129,6 +130,9 @@ export default async function Page(props: { searchParams: Promise<Record<string
+             </div>
+           </Link>
+         </div>
++      <div className="mt-4 flex w-full flex-row">
++        <BackButton />
++      </div>
+       </div>
+     </DynamicTheme>
+   );
+diff --git a/apps/login/src/app/(login)/idp/[provider]/account-not-found/page.tsx b/apps/login/src/app/(login)/idp/[provider]/account-not-found/page.tsx
+index 2f917c3..52f2400 100644
+--- a/apps/login/src/app/(login)/idp/[provider]/account-not-found/page.tsx
++++ b/apps/login/src/app/(login)/idp/[provider]/account-not-found/page.tsx
+@@ -1,3 +1,4 @@
++import { BackButton } from "@/components/back-button";
+ import { Alert, AlertType } from "@/components/alert";
+ import { Button } from "@/components/button";
+ import { DynamicTheme } from "@/components/dynamic-theme";
+@@ -56,6 +57,9 @@ export default async function Page(props: { searchParams: Promise<Record<string
+             </Button>
+           </Link>
+         )}
++      <div className="mt-4 flex w-full flex-row">
++        <BackButton />
++      </div>
+       </div>
+     </DynamicTheme>
+   );
+diff --git a/apps/login/src/app/(login)/idp/[provider]/failure/page.tsx b/apps/login/src/app/(login)/idp/[provider]/failure/page.tsx
+index d3dfb4f..cd44766 100644
+--- a/apps/login/src/app/(login)/idp/[provider]/failure/page.tsx
++++ b/apps/login/src/app/(login)/idp/[provider]/failure/page.tsx
+@@ -1,3 +1,4 @@
++import { BackButton } from "@/components/back-button";
+ import { Alert, AlertType } from "@/components/alert";
+ import { ChooseAuthenticatorToLogin } from "@/components/choose-authenticator-to-login";
+ import { DynamicTheme } from "@/components/dynamic-theme";
+@@ -87,6 +88,9 @@ export default async function Page(props: {
+             ></ChooseAuthenticatorToLogin>
+           </>
+         )}
++      <div className="mt-4 flex w-full flex-row">
++        <BackButton />
++      </div>
+       </div>
+     </DynamicTheme>
+   );
+diff --git a/apps/login/src/app/(login)/idp/[provider]/linking-failed/page.tsx b/apps/login/src/app/(login)/idp/[provider]/linking-failed/page.tsx
+index 672a5ee..140729a 100644
+--- a/apps/login/src/app/(login)/idp/[provider]/linking-failed/page.tsx
++++ b/apps/login/src/app/(login)/idp/[provider]/linking-failed/page.tsx
+@@ -1,3 +1,4 @@
++import { BackButton } from "@/components/back-button";
+ import { DynamicTheme } from "@/components/dynamic-theme";
+ import { Translated } from "@/components/translated";
+ import { isKnownIdpError } from "@/lib/idp-errors";
+@@ -30,6 +31,9 @@ export default async function LinkingFailedPage(props: {
+           <Translated i18nKey="errors.linkingFailed" namespace="idp" />
+         </p>
+         {isKnownIdpError(error) && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
++      <div className="mt-4 flex w-full flex-row">
++        <BackButton />
++      </div>
+       </div>
+     </DynamicTheme>
+   );
+diff --git a/apps/login/src/app/(login)/idp/[provider]/registration-failed/page.tsx b/apps/login/src/app/(login)/idp/[provider]/registration-failed/page.tsx
+index 63152b0..db1a453 100644
+--- a/apps/login/src/app/(login)/idp/[provider]/registration-failed/page.tsx
++++ b/apps/login/src/app/(login)/idp/[provider]/registration-failed/page.tsx
+@@ -1,3 +1,4 @@
++import { BackButton } from "@/components/back-button";
+ import { Alert, AlertType } from "@/components/alert";
+ import { Button } from "@/components/button";
+ import { DynamicTheme } from "@/components/dynamic-theme";
+@@ -56,6 +57,9 @@ export default async function Page(props: { searchParams: Promise<Record<string
+             </Button>
+           </Link>
+         )}
++      <div className="mt-4 flex w-full flex-row">
++        <BackButton />
++      </div>
+       </div>
+     </DynamicTheme>
+   );
 diff --git a/apps/login/src/app/(login)/layout.tsx b/apps/login/src/app/(login)/layout.tsx
 index 99317af..271baac 100644
 --- a/apps/login/src/app/(login)/layout.tsx
@@ -89,26 +260,53 @@ index eb9bc1d..73f6562 100644
            <span className="whitespace-nowrap">{domain}</span>
          </div>
 diff --git a/apps/login/src/components/alert.tsx b/apps/login/src/components/alert.tsx
-index d61d977..629a6f2 100644
+index d61d977..8d5cd5b 100644
 --- a/apps/login/src/components/alert.tsx
 +++ b/apps/login/src/components/alert.tsx
-@@ -21,13 +21,13 @@ const neutral = "border-divider-light dark:border-divider-dark bg-black/5 text-g
+@@ -1,4 +1,4 @@
+-import { ExclamationTriangleIcon, InformationCircleIcon } from "@heroicons/react/24/outline";
++import { ExclamationCircleIcon, InformationCircleIcon } from "@heroicons/react/24/outline";
+ import { clsx } from "clsx";
+ import { ReactNode } from "react";
+ 
+@@ -12,23 +12,24 @@ export enum AlertType {
+   INFO,
+ }
+ 
+-const yellow =
+-  "border-yellow-600/40 dark:border-yellow-500/20 bg-yellow-200/30 text-yellow-600 dark:bg-yellow-700/20 dark:text-yellow-200";
+-// const red =
+-//   "border-red-600/40 dark:border-red-500/20 bg-red-200/30 text-red-600 dark:bg-red-700/20 dark:text-red-200";
+-const neutral = "border-divider-light dark:border-divider-dark bg-black/5 text-gray-600 dark:bg-white/10 dark:text-gray-200";
+-
++/**
++ * A calm notice: a soft panel with an accent on the reading-start edge, an icon, and the message in
++ * ordinary text colour. Colour marks the kind of notice, never carries it alone (the icon and the
++ * message do). The colours come from Nitasi's design tokens (globals.scss).
++ */
  export function Alert({ children, type = AlertType.ALERT }: Props) {
++  const isAlert = type === AlertType.ALERT;
    return (
      <div
 -      className={clsx("flex scroll-px-40 flex-row items-center justify-center rounded-md border py-2 pr-2", {
-+      className={clsx("flex scroll-px-40 flex-row items-center justify-center rounded-md border py-2 pe-2", {
-         [yellow]: type === AlertType.ALERT,
-         [neutral]: type === AlertType.INFO,
-       })}
+-        [yellow]: type === AlertType.ALERT,
+-        [neutral]: type === AlertType.INFO,
+-      })}
++      role={isAlert ? "alert" : "status"}
++      className={clsx("flex flex-row items-start gap-3 rounded-lg border border-s-4 px-3 py-3", isAlert ? "nitasi-alert" : "nitasi-notice")}
      >
 -      {type === AlertType.ALERT && <ExclamationTriangleIcon className="mr-2 ml-2 h-5 w-5 flex-shrink-0" />}
 -      {type === AlertType.INFO && <InformationCircleIcon className="mr-2 ml-2 h-5 w-5 flex-shrink-0" />}
-+      {type === AlertType.ALERT && <ExclamationTriangleIcon className="me-2 ms-2 h-5 w-5 flex-shrink-0" />}
-+      {type === AlertType.INFO && <InformationCircleIcon className="me-2 ms-2 h-5 w-5 flex-shrink-0" />}
-       <span className="w-full text-sm">{children}</span>
+-      <span className="w-full text-sm">{children}</span>
++      {isAlert ? (
++        <ExclamationCircleIcon className="nitasi-alert-icon mt-0.5 h-5 w-5 flex-shrink-0" aria-hidden="true" />
++      ) : (
++        <InformationCircleIcon className="nitasi-notice-icon mt-0.5 h-5 w-5 flex-shrink-0" aria-hidden="true" />
++      )}
++      <span className="nitasi-ink w-full text-sm leading-6">{children}</span>
      </div>
    );
+ }
 diff --git a/apps/login/src/components/auth-methods.tsx b/apps/login/src/components/auth-methods.tsx
 index 9fd36ef..b550ac3 100644
 --- a/apps/login/src/components/auth-methods.tsx
@@ -206,6 +404,68 @@ index 24ca2f3..b1846b0 100644
          })}
        >
          {labels.map((label) => {
+diff --git a/apps/login/src/components/brand-header.tsx b/apps/login/src/components/brand-header.tsx
+new file mode 100644
+index 0000000..dfb2d68
+--- /dev/null
++++ b/apps/login/src/components/brand-header.tsx
+@@ -0,0 +1,56 @@
++"use client";
++
++import { BuildingOffice2Icon } from "@heroicons/react/24/outline";
++import { BrandingSettings } from "@zitadel/proto/zitadel/settings/v2/branding_settings_pb";
++import { useTranslations } from "next-intl";
++
++/** Nitasi's mark: two joined cells, drawn in the primary colour of the instance's branding. */
++function NitasiMark() {
++  return (
++    <svg viewBox="0 0 40 40" className="h-10 w-10 flex-none" fill="none" aria-hidden="true">
++      <rect x="2" y="2" width="36" height="36" rx="11" className="nitasi-mark-tile" />
++      <circle cx="15.5" cy="20" r="6.5" className="nitasi-mark-line" strokeWidth="3" />
++      <circle cx="24.5" cy="20" r="6.5" className="nitasi-mark-line" strokeWidth="3" />
++    </svg>
++  );
++}
++
++/**
++ * The two logos of every page: the customer's, from the instance's branding, and Nitasi's. A tidy
++ * placeholder stands in for the customer's until it has given one.
++ */
++export function BrandHeader({ branding, size = "default" }: { branding?: BrandingSettings; size?: "default" | "large" }) {
++  const t = useTranslations("nitasi");
++  const light = branding?.lightTheme?.logoUrl;
++  const dark = branding?.darkTheme?.logoUrl;
++  const image = size === "large" ? "h-24 max-w-52" : "h-14 max-w-40";
++
++  return (
++    <div className="flex w-full flex-row items-center justify-center gap-5" data-testid="brand-header">
++      <div className="flex min-h-14 flex-row items-center justify-center" data-testid="customer-logo">
++        {light || dark ? (
++          <>
++            {dark && <img src={dark} alt={t("customerLogo")} className={`hidden w-auto object-contain dark:block ${image}`} />}
++            {light && <img src={light} alt={t("customerLogo")} className={`block w-auto object-contain dark:hidden ${image}`} />}
++          </>
++        ) : (
++          <div
++            className="nitasi-placeholder flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-dashed"
++            role="img"
++            aria-label={t("customerLogoMissing")}
++            data-testid="customer-logo-placeholder"
++          >
++            <BuildingOffice2Icon className="h-7 w-7" aria-hidden="true" />
++          </div>
++        )}
++      </div>
++      <span className="nitasi-rule h-10 w-px" aria-hidden="true" />
++      <div className="flex flex-row items-center gap-2" data-testid="nitasi-logo" role="img" aria-label={t("nitasiLogo")}>
++        <NitasiMark />
++        <span dir="ltr" className="nitasi-ink text-xl font-bold tracking-tight" aria-hidden="true">
++          Nitasi
++        </span>
++      </div>
++    </div>
++  );
++}
 diff --git a/apps/login/src/components/change-password-form.tsx b/apps/login/src/components/change-password-form.tsx
 index 3f581ee..8572247 100644
 --- a/apps/login/src/components/change-password-form.tsx
@@ -272,10 +532,30 @@ index 5a91f93..387001d 100644
          </div>
        </form>
 diff --git a/apps/login/src/components/dynamic-theme.tsx b/apps/login/src/components/dynamic-theme.tsx
-index 701d9c2..e6588e6 100644
+index 701d9c2..794c46b 100644
 --- a/apps/login/src/components/dynamic-theme.tsx
 +++ b/apps/login/src/components/dynamic-theme.tsx
-@@ -67,9 +67,9 @@ export function DynamicTheme({
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { Logo } from "@/components/logo";
++import { BrandHeader } from "@/components/brand-header";
+ import { useResponsiveLayout } from "@/lib/theme-hooks";
+ import { BrandingSettings } from "@zitadel/proto/zitadel/settings/v2/branding_settings_pb";
+ import React, { Children, ReactNode } from "react";
+@@ -56,20 +56,13 @@ export function DynamicTheme({
+                     <div className="from-primary-50 to-primary-100 dark:from-primary-900/20 dark:to-primary-800/20 flex w-1/2 flex-col justify-center bg-gradient-to-br p-4 lg:p-8">
+                       <div className="mx-auto max-w-[440px] space-y-8">
+                         {/* Logo and branding */}
+-                        {branding && (
+-                          <Logo
+-                            lightSrc={branding.lightTheme?.logoUrl}
+-                            darkSrc={branding.darkTheme?.logoUrl}
+-                            height={150}
+-                            width={150}
+-                          />
+-                        )}
++                        <BrandHeader branding={branding} />
  
                          {/* First child content (title, description) - only if we have left/right structure */}
                          {hasLeftRightStructure && (
@@ -287,6 +567,22 @@ index 701d9c2..e6588e6 100644
                                {leftContent}
                              </div>
                            </div>
+@@ -100,14 +93,7 @@ export function DynamicTheme({
+                 <Card>
+                   <div className="mx-auto flex flex-col items-center space-y-8">
+                     <div className="relative flex flex-row items-center justify-center">
+-                      {branding && (
+-                        <Logo
+-                          lightSrc={branding.lightTheme?.logoUrl}
+-                          darkSrc={branding.darkTheme?.logoUrl}
+-                          height={150}
+-                          width={150}
+-                        />
+-                      )}
++                      <BrandHeader branding={branding} />
+                     </div>
+ 
+                     {hasMultipleChildren ? (
 diff --git a/apps/login/src/components/external-link.tsx b/apps/login/src/components/external-link.tsx
 index 90590d2..e5ed32a 100644
 --- a/apps/login/src/components/external-link.tsx
@@ -494,27 +790,206 @@ index 39239db..9202e56 100644
          </Button>
        </div>
 diff --git a/apps/login/src/components/password-complexity.tsx b/apps/login/src/components/password-complexity.tsx
-index 988f815..7da8737 100644
+index 988f815..8f6700f 100644
 --- a/apps/login/src/components/password-complexity.tsx
 +++ b/apps/login/src/components/password-complexity.tsx
-@@ -17,7 +17,7 @@ function CheckIcon({ title }: { title: string }) {
-       viewBox="0 0 24 24"
-       strokeWidth={1.5}
-       stroke="currentColor"
--      className="las la-check mr-2 h-6 w-6 flex-none text-lg text-green-500 dark:text-green-500"
-+      className="las la-check me-2 h-6 w-6 flex-none text-lg text-green-500 dark:text-green-500"
-       role="img"
-     >
-       <title>{title}</title>
-@@ -29,7 +29,7 @@ function CheckIcon({ title }: { title: string }) {
- function CrossIcon({ title }: { title: string }) {
+@@ -9,47 +9,95 @@ type Props = {
+   equals: boolean;
+ };
+ 
+-function CheckIcon({ title }: { title: string }) {
++/** 0 when nothing is typed yet, then 1 (weak) to 4 (strong). Length counts first, then variety. */
++export function passwordStrength(password: string, minLength: number): 0 | 1 | 2 | 3 | 4 {
++  if (!password) return 0;
++  const length = password.length;
++  if (new Set(password).size < 5) return 1;
++  if (length < minLength) return 1;
++  const kinds = [lowerCaseValidator(password), upperCaseValidator(password), numberValidator(password), symbolValidator(password)].filter(Boolean).length;
++  let score = 2;
++  if (length >= minLength + 4) score += 1;
++  if (kinds >= 3) score += 1;
++  return Math.min(score, 4) as 2 | 3 | 4;
++}
++
++const STRENGTH_KEYS = ["empty", "weak", "fair", "good", "strong"] as const;
++
++/** A calm, labelled meter: four segments and a word, so that colour is never the only sign. */
++export function PasswordStrength({ password, minLength }: { password: string; minLength: number }) {
++  const t = useTranslations("password");
++  const level = passwordStrength(password, minLength);
++  const label = t(`strength.${STRENGTH_KEYS[level]}`);
    return (
++    <div className="mb-4" data-testid="strength-meter">
++      <div className="flex flex-row items-center justify-between text-sm">
++        <span className="nitasi-muted">{t("strength.title")}</span>
++        <span className={`nitasi-strength-label nitasi-strength-${level} font-medium`} data-testid="strength-label">
++          {label}
++        </span>
++      </div>
++      <div
++        role="meter"
++        aria-label={t("strength.title")}
++        aria-valuemin={0}
++        aria-valuemax={4}
++        aria-valuenow={level}
++        aria-valuetext={label}
++        className="mt-2 grid grid-cols-4 gap-1"
++      >
++        {[1, 2, 3, 4].map((segment) => (
++          <span key={segment} className={`nitasi-segment h-2 rounded-full ${segment <= level ? `nitasi-strength-bar-${level}` : ""}`} />
++        ))}
++      </div>
++    </div>
++  );
++}
++
++function RuleIcon({ met, title }: { met: boolean; title: string }) {
++  return met ? (
      <svg
--      className="las la-times text-warn-light-500 dark:text-warn-dark-500 mr-2 h-6 w-6 flex-none text-lg"
-+      className="las la-times text-warn-light-500 dark:text-warn-dark-500 me-2 h-6 w-6 flex-none text-lg"
        xmlns="http://www.w3.org/2000/svg"
        fill="none"
        viewBox="0 0 24 24"
+-      strokeWidth={1.5}
++      strokeWidth={2}
+       stroke="currentColor"
+-      className="las la-check mr-2 h-6 w-6 flex-none text-lg text-green-500 dark:text-green-500"
++      className="nitasi-success me-2 h-5 w-5 flex-none"
+       role="img"
+     >
+       <title>{title}</title>
+-      <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
++      <circle cx="12" cy="12" r="9" />
++      <path strokeLinecap="round" strokeLinejoin="round" d="M8 12.5l3 3 5-6" />
+     </svg>
+-  );
+-}
+-
+-function CrossIcon({ title }: { title: string }) {
+-  return (
++  ) : (
+     <svg
+-      className="las la-times text-warn-light-500 dark:text-warn-dark-500 mr-2 h-6 w-6 flex-none text-lg"
+       xmlns="http://www.w3.org/2000/svg"
+       fill="none"
+       viewBox="0 0 24 24"
+-      strokeWidth={1.5}
++      strokeWidth={2}
+       stroke="currentColor"
++      className="nitasi-muted me-2 h-5 w-5 flex-none"
+       role="img"
+     >
+       <title>{title}</title>
+-      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
++      <circle cx="12" cy="12" r="9" strokeDasharray="3 3" />
+     </svg>
+   );
+ }
+ 
+-function renderIcon(matched: boolean, t: ReturnType<typeof useTranslations>) {
+-  return matched ? <CheckIcon title={t("complexity.matches")} /> : <CrossIcon title={t("complexity.doesNotMatch")} />;
++const desc = "text-14px leading-5";
++
++function Rule({ met, testId, children }: { met: boolean; testId: string; children: React.ReactNode }) {
++  const t = useTranslations("password");
++  return (
++    <li className="flex flex-row items-start" data-testid={testId} data-met={met}>
++      <RuleIcon met={met} title={met ? t("complexity.matches") : t("complexity.pending")} />
++      <span className={`${desc} ${met ? "nitasi-ink" : "nitasi-muted"}`}>{children}</span>
++    </li>
++  );
+ }
+-const desc = "text-14px leading-4 text-input-light-label dark:text-input-dark-label";
+ 
+ export function PasswordComplexity({ passwordComplexitySettings, password, equals }: Props) {
+-  const t = useTranslations("password");
+   const hasMinLength = password?.length >= passwordComplexitySettings.minLength;
+   const hasSymbol = symbolValidator(password);
+   const hasNumber = numberValidator(password);
+@@ -57,57 +105,42 @@ export function PasswordComplexity({ passwordComplexitySettings, password, equal
+   const hasLowercase = lowerCaseValidator(password);
+ 
+   return (
+-    <div className="mb-4 grid grid-cols-2 gap-x-8 gap-y-2">
+-      {passwordComplexitySettings.minLength != undefined ? (
+-        <div className="flex flex-row items-center" data-testid="length-check">
+-          {renderIcon(hasMinLength, t)}
+-          <span className={desc}>
++    <>
++      <PasswordStrength password={password} minLength={Number(passwordComplexitySettings.minLength ?? 0)} />
++      <ul className="mb-4 flex flex-col gap-y-2" aria-live="polite">
++        {passwordComplexitySettings.minLength != undefined ? (
++          <Rule met={hasMinLength} testId="length-check">
+             <Translated
+               i18nKey="complexity.length"
+               namespace="password"
+               data={{ minLength: passwordComplexitySettings.minLength.toString() }}
+             />
+-          </span>
+-        </div>
+-      ) : null}
+-      {passwordComplexitySettings.requiresSymbol && (
+-        <div className="flex flex-row items-center" data-testid="symbol-check">
+-          {renderIcon(hasSymbol, t)}
+-          <span className={desc}>
++          </Rule>
++        ) : null}
++        {passwordComplexitySettings.requiresSymbol && (
++          <Rule met={hasSymbol} testId="symbol-check">
+             <Translated i18nKey="complexity.hasSymbol" namespace="password" />
+-          </span>
+-        </div>
+-      )}
+-      {passwordComplexitySettings.requiresNumber && (
+-        <div className="flex flex-row items-center" data-testid="number-check">
+-          {renderIcon(hasNumber, t)}
+-          <span className={desc}>
++          </Rule>
++        )}
++        {passwordComplexitySettings.requiresNumber && (
++          <Rule met={hasNumber} testId="number-check">
+             <Translated i18nKey="complexity.hasNumber" namespace="password" />
+-          </span>
+-        </div>
+-      )}
+-      {passwordComplexitySettings.requiresUppercase && (
+-        <div className="flex flex-row items-center" data-testid="uppercase-check">
+-          {renderIcon(hasUppercase, t)}
+-          <span className={desc}>
++          </Rule>
++        )}
++        {passwordComplexitySettings.requiresUppercase && (
++          <Rule met={hasUppercase} testId="uppercase-check">
+             <Translated i18nKey="complexity.hasUppercase" namespace="password" />
+-          </span>
+-        </div>
+-      )}
+-      {passwordComplexitySettings.requiresLowercase && (
+-        <div className="flex flex-row items-center" data-testid="lowercase-check">
+-          {renderIcon(hasLowercase, t)}
+-          <span className={desc}>
++          </Rule>
++        )}
++        {passwordComplexitySettings.requiresLowercase && (
++          <Rule met={hasLowercase} testId="lowercase-check">
+             <Translated i18nKey="complexity.hasLowercase" namespace="password" />
+-          </span>
+-        </div>
+-      )}
+-      <div className="flex flex-row items-center" data-testid="equal-check">
+-        {renderIcon(equals, t)}
+-        <span className={desc}>
++          </Rule>
++        )}
++        <Rule met={equals} testId="equal-check">
+           <Translated i18nKey="complexity.equals" namespace="password" />
+-        </span>
+-      </div>
+-    </div>
++        </Rule>
++      </ul>
++    </>
+   );
+ }
 diff --git a/apps/login/src/components/password-form.tsx b/apps/login/src/components/password-form.tsx
 index 8f4c45a..a84340e 100644
 --- a/apps/login/src/components/password-form.tsx
@@ -850,10 +1325,10 @@ index 56ab069..40b96b9 100644
            </Button>
          </div>
 diff --git a/apps/login/src/styles/globals.scss b/apps/login/src/styles/globals.scss
-index 5437c3f..84284d7 100755
+index 5437c3f..c61ab65 100755
 --- a/apps/login/src/styles/globals.scss
 +++ b/apps/login/src/styles/globals.scss
-@@ -74,3 +74,17 @@ html {
+@@ -74,3 +74,99 @@ html {
      background-position: -200% 0;
    }
  }
@@ -870,4 +1345,86 @@ index 5437c3f..84284d7 100755
 +
 +html[dir="rtl"] input::placeholder {
 +  direction: rtl;
++}
++
++/*
++ * Nitasi's own rules for the password meter and rules, the notices and the two logos. Every colour
++ * is a --nitasi-* variable, which the build writes from the design tokens (sign-in-pages/tokens.mjs),
++ * so there is no colour here.
++ */
++.nitasi-ink {
++  color: var(--nitasi-ink);
++}
++
++.nitasi-muted {
++  color: var(--nitasi-muted);
++}
++
++.nitasi-success {
++  color: var(--nitasi-success);
++}
++
++.nitasi-rule {
++  background-color: var(--nitasi-line);
++}
++
++.nitasi-alert {
++  border-color: var(--nitasi-critical);
++  background-color: var(--nitasi-critical-soft);
++}
++
++.nitasi-alert-icon {
++  color: var(--nitasi-critical);
++}
++
++.nitasi-notice {
++  border-color: var(--nitasi-info);
++  background-color: var(--nitasi-info-soft);
++}
++
++.nitasi-notice-icon {
++  color: var(--nitasi-info);
++}
++
++.nitasi-segment {
++  background-color: var(--nitasi-line);
++}
++
++.nitasi-strength-0 {
++  color: var(--nitasi-muted);
++}
++
++.nitasi-strength-1,
++.nitasi-strength-bar-1 {
++  color: var(--nitasi-warning);
++}
++
++.nitasi-strength-2,
++.nitasi-strength-bar-2 {
++  color: var(--nitasi-info);
++}
++
++.nitasi-strength-3,
++.nitasi-strength-4,
++.nitasi-strength-bar-3,
++.nitasi-strength-bar-4 {
++  color: var(--nitasi-success);
++}
++
++.nitasi-segment[class*="nitasi-strength-bar-"] {
++  background-color: currentColor;
++}
++
++.nitasi-placeholder {
++  color: var(--nitasi-muted);
++  border-color: var(--nitasi-field);
++  background-color: var(--nitasi-soft);
++}
++
++.nitasi-mark-tile {
++  fill: var(--nitasi-primary);
++}
++
++.nitasi-mark-line {
++  stroke: var(--nitasi-on-primary);
 +}

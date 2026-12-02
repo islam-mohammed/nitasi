@@ -1,10 +1,12 @@
-# Zitadel's sign-in pages (Login V2) with Nitasi's right-to-left change applied
-# (docs/sign-in.md, "Our copy of the sign-in pages"). Build from the repository root:
+# Zitadel's sign-in pages (Login V2) with Nitasi's changes applied
+# (docs/sign-in.md, "The sign-in pages, right to left and in Nitasi's colours"). Build it with
+# `docker compose build zitadel-login`, or:
 #
-#   docker build -f sign-in-pages/Dockerfile sign-in-pages -t nitasi/zitadel-login:v4.21.0
+#   docker build -f sign-in-pages/Dockerfile sign-in-pages \
+#     --build-context nitasi_tokens=web/src -t nitasi/zitadel-login:v4.21.0
 #
 # Zitadel and the sign-in pages always run at the same version. To move to a new release, change
-# ZITADEL_VERSION and ZITADEL_COMMIT here and in compose.yaml, and bring right-to-left.patch up to
+# ZITADEL_VERSION and ZITADEL_COMMIT here and in compose.yaml, and bring nitasi.patch up to
 # date (sign-in-pages/README.md).
 
 ARG ZITADEL_VERSION=v4.21.0
@@ -20,11 +22,16 @@ WORKDIR /src
 RUN git clone --quiet --depth 1 --branch "$ZITADEL_VERSION" --filter=blob:none --sparse https://github.com/zitadel/zitadel.git . \
  && git sparse-checkout set apps/login packages proto \
  && test "$(git rev-parse HEAD)" = "$ZITADEL_COMMIT"
-COPY right-to-left.patch /patch/right-to-left.patch
-RUN git apply --index --whitespace=nowarn /patch/right-to-left.patch
 RUN corepack enable
-# The release's own lock file decides every version, as it does for Zitadel's own image.
+# The release's own lock file decides every version, as it does for Zitadel's own image. This comes
+# before the patch, so that a change to the patch does not fetch the libraries again.
 RUN pnpm install --frozen-lockfile --filter "@zitadel/login..."
+COPY nitasi.patch /patch/nitasi.patch
+RUN git apply --index --whitespace=nowarn /patch/nitasi.patch
+# Nitasi's colours, from the web app's design tokens, as CSS variables for the pages' own rules.
+COPY tokens.mjs /tokens/tokens.mjs
+COPY --from=nitasi_tokens styles.css /tokens/styles.css
+RUN node /tokens/tokens.mjs /tokens/styles.css >> apps/login/src/styles/globals.scss
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm exec nx build @zitadel/login
 

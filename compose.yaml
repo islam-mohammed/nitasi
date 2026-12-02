@@ -146,6 +146,9 @@ services:
     image: nitasi/zitadel-login:v4.21.0
     build:
       context: sign-in-pages
+      # The web app's design tokens, which the build turns into the pages' colours.
+      additional_contexts:
+        nitasi_tokens: ./web/src
     environment:
       ZITADEL_API_URL: http://zitadel:8080
       NEXT_PUBLIC_BASE_PATH: /ui/v2/login

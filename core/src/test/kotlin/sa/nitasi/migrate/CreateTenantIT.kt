@@ -385,6 +385,11 @@ internal class CreateTenantIT {
         assertThat(html(signInPage(english, "/ui/v2/login/loginname", "ar"))).contains("lang=\"ar\"").contains("dir=\"rtl\"")
         // The page itself is in Arabic, not only laid out for it.
         assertThat(signInPage(arabic, "/ui/v2/login/loginname").body()).containsPattern("[\\u0600-\\u06FF]{3,}")
+        // Two logos on every page: the customer's (a placeholder, as this tenant has none) and Nitasi's.
+        assertThat(signInPage(arabic, "/ui/v2/login/loginname").body()).contains("customer-logo-placeholder").contains("nitasi-logo")
+        // The Accounts page has a way back.
+        assertThat(signInPage(english, "/ui/v2/login/accounts", "en").body()).contains(">Back</span>")
+        assertThat(signInPage(arabic, "/ui/v2/login/accounts").body()).contains("data-testid=\"brand-header\"")
     }
 
     @Test

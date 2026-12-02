@@ -9,6 +9,9 @@ for the owner. Checked on 2 December 2026:
 - [zitadel/zitadel#12081](https://github.com/zitadel/zitadel/pull/12081), open since 18 April,
   "Arabic rtl support", 176 files. Large, and not moving.
 
+Our patch also holds changes that are Nitasi's own and are not offered: the password meter, the
+notices' look, the two logos and the colour variables. The layout part (below) is the one to offer.
+
 Our patch contains what #12654 does (without the font) and the rest. The way to offer it is a second,
 small pull request that builds on #12654, or a comment there, so that the same people review one
 change. This is the text for it.
@@ -40,9 +43,9 @@ punctuation and the order of an email address or a code move around.
 **Additional Context**
 
 Checked against v4.21.0 with `Accept-Language: ar` (`dir="rtl"`) and `en` (`dir="ltr"`), through a
-reverse proxy. The patch is `right-to-left.patch` in this folder.
+reverse proxy. The patch is `nitasi.patch` in this folder.
 
 ---
 
-Whoever posts it should read `right-to-left.patch` again first, and adapt it to what #12654 has by
+Whoever posts it should read `nitasi.patch` again first, and adapt it to what #12654 has by
 then (it may have merged).

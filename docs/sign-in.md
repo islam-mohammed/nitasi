@@ -333,6 +333,16 @@ neither merged; ours builds on the first.
   uploads it as the instance's light and dark logo. A tenant without one shows none. The logo is
   served by the instance at its own sign-in address (`/assets/v1/…`), so the gateway must pass that
   path as well as the sign-in pages (P1-29).
+- **A password meter and calm rules.** Where a password is chosen: a four-segment meter with a word
+  (weak, fair, good, strong), and the rules as a list that shows a dashed circle until a rule is met
+  and then a check. There is no red cross before the person has typed.
+- **Calm notices.** An error is a soft panel with an icon, an accent on the reading-start edge and the
+  message in ordinary text; a notice is the same in the information colour. Colour never stands alone.
+- **Two logos on every page.** The customer's, from the instance's branding, and Nitasi's, with a
+  tidy placeholder where the customer's is missing. (Nitasi's mark is a stand-in until the brand has one.)
+- **A way back** on the Accounts page; the pages that ask for something already carry a Back button.
+- **Their colours** are `--nitasi-*` CSS variables that `sign-in-pages/tokens.mjs` writes from
+  `web/src/styles.css` at build, so these pages too hold no colour of their own.
 - **How it is built.** `compose.yaml` builds `sign-in-pages/Dockerfile` (about four minutes the
   first time): the release's source at a pinned commit, the patch, Zitadel's own build, inside the
   release's own image.
