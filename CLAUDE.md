@@ -196,6 +196,13 @@ grant select, insert, update on example to nitasi_core;
   refuses the left and right forms and any class that Tailwind does not know. Never build a class
   name from pieces: Tailwind makes CSS only for names it finds written out.
 - Each screen gets a test in Arabic and in English.
+- The approved UI primitives are the shadcn/ui components in `web/src/components/ui`, built on
+  Base UI. Use one wherever it fits; write an element by hand only where none exists, and say so
+  in the pull request.
+- Add a component with `npm run shadcn -- add <name>` in `web/`, then run
+  `node scripts/shadcn-tokens.ts` to give it our colour names, and fix what lint still refuses.
+  Never accept a change to `styles.css` from the tool, never weaken a rule for a copied component,
+  and look at `npm run shadcn -- add <name> --diff` before updating one that exists.
 
 ## Design Principles
 
@@ -236,7 +243,7 @@ grant select, insert, update on example to nitasi_core;
 | `line`, `field` | Dividers and card edges; edges of controls |
 | `primary`, `on-primary` | Main actions and links; text on a primary fill |
 | `soft`, `on-soft` | A gentle highlight, such as a patient header or a selected row |
-| `critical`, `critical-soft` | Danger to the patient: allergy, critical result |
+| `critical`, `critical-soft` | Danger to the patient: allergy, critical result. Also an error that stops the work, such as a field to correct; never a button |
 | `warning`, `warning-soft` | Needs attention: out of range, expiring |
 | `success`, `success-soft` | Normal, done, accepted |
 | `info`, `info-soft` | A new or neutral notice |
