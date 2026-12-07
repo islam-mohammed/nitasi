@@ -13,6 +13,14 @@ describe('App', () => {
     expect(document.documentElement).toHaveAttribute('dir', 'rtl');
   });
 
+  it('shows the state of the project as a notice in Arabic, with an icon as well as its colour', () => {
+    render(<App />);
+
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent(messagesFor('ar').status);
+    expect(notice.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+  });
+
   it('switches to English, left to right, and back', async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -20,6 +28,7 @@ describe('App', () => {
     await user.click(screen.getByRole('button', { name: 'تغيير اللغة إلى الإنجليزية' }));
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Nitasi');
+    expect(screen.getByRole('status')).toHaveTextContent(messagesFor('en').status);
     expect(document.documentElement).toHaveAttribute('lang', 'en');
     expect(document.documentElement).toHaveAttribute('dir', 'ltr');
 
@@ -27,6 +36,21 @@ describe('App', () => {
 
     expect(document.documentElement).toHaveAttribute('lang', 'ar');
     expect(document.documentElement).toHaveAttribute('dir', 'rtl');
+  });
+
+  it('switches the language from the keyboard', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'تغيير اللغة إلى الإنجليزية' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    expect(document.documentElement).toHaveAttribute('lang', 'en');
+    expect(screen.getByRole('button', { name: 'Switch language to Arabic' })).toHaveFocus();
+
+    await user.keyboard(' ');
+    expect(document.documentElement).toHaveAttribute('lang', 'ar');
   });
 });
 
