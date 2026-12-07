@@ -1,7 +1,8 @@
 /*
  * Styling is Tailwind CSS, written as classes in the components. This file is the only place
  * where a colour or a font is written. It holds the Tailwind import, the design tokens and a few
- * base rules. Shared components come with the design system (P1-22).
+ * base rules. Shared components are shadcn/ui's, copied into src/components/ui and renamed to these
+ * tokens (P1-22); shadcn's own colours, fonts and dark mode are not used.
  *
  * The colours are "Nitasi Teal", approved by the owner on 30 November 2026. Each has a light value
  * (in @theme) and a dark value (below). `designTokens.test.ts` checks that every pair that carries
@@ -34,6 +35,8 @@
   --color-on-primary: #ffffff;
   --color-soft: #ddf3ef;
   --color-on-soft: #0b5456;
+  /* A main button under the pointer. The same colour as on-soft: a name for a use, not a new colour. */
+  --color-primary-hover: #0b5456;
 
   /*
    * Colours with a meaning. They mark a clinical or system state and nothing else, and always
@@ -70,6 +73,7 @@
       --color-on-primary: #04211f;
       --color-soft: #143b3a;
       --color-on-soft: #a6e5dd;
+      --color-primary-hover: #a6e5dd;
 
       --color-critical: #ff9c94;
       --color-critical-soft: #3a1715;

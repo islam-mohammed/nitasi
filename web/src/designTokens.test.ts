@@ -55,6 +55,7 @@ const pairs: [string, string, number][] = [
   ['primary', 'canvas', 4.5],
   ['primary', 'surface', 4.5],
   ['on-primary', 'primary', 4.5],
+  ['on-primary', 'primary-hover', 4.5],
   ['on-soft', 'soft', 4.5],
   ...states.flatMap((state): [string, string, number][] => [
     [state, `${state}-soft`, 4.5],
