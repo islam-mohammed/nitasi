@@ -1,4 +1,7 @@
+import { Info } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { DirectionProvider } from '@/components/ui/direction';
 import { defaultLanguage, directionOf, messagesFor, otherLanguage, type Language } from './i18n';
 
@@ -26,17 +29,20 @@ export function App() {
       <main className="mx-auto box-content max-w-3xl px-6 py-12">
         <header className="flex items-center justify-between gap-4">
           <h1 className="text-4xl leading-body font-bold text-primary">{text.productName}</h1>
-          <button
+          <Button
             type="button"
-            className="min-h-11 cursor-pointer rounded-lg border border-field bg-surface px-3.5 hover:bg-soft hover:text-on-soft"
+            variant="outline"
             aria-label={text.switchLanguageLabel}
             onClick={() => setLanguage(otherLanguage(language))}
           >
             {text.switchLanguage}
-          </button>
+          </Button>
         </header>
         <p className="mt-2 mb-6 text-lg leading-body text-muted">{text.tagline}</p>
-        <p className="my-4">{text.status}</p>
+        <Alert variant="info" className="my-4">
+          <Info />
+          <AlertDescription>{text.status}</AlertDescription>
+        </Alert>
       </main>
     </LanguageDirection>
   );
