@@ -531,7 +531,7 @@ internal class EndToEndIsolationIT(
     @Test
     fun `a request refused at the door reaches no code and writes nothing`() {
         fun add(code: String, at: SyntheticTenant, signedInAs: SyntheticTenant?) = web.post(at, "$P/facilities?code=$code", signedInAs = signedInAs)
-        fun addAt(host: String, code: String, signIn: String) = RawHttp.request(port, "POST", host, "$P/facilities?code=$code", "", signIn)
+        fun addAt(host: String, code: String, signIn: String) = RawHttp.request(port, "POST", host, "$P/facilities?code=$code", "", "Origin: ${cell.tenantOrigin.of(host)}", signIn)
 
         assertRefusedAtTheDoor(401, "sign_in_required") { add("E2E-DOOR-1", clinicA, signedInAs = null) }
         assertRefusedAtTheDoor(401, "sign_in_required") { addAt(clinicA.address, "E2E-DOOR-2", INVALID_TEST_SIGN_IN) }

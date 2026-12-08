@@ -386,7 +386,9 @@ are in [Sign-in at the core, as built (step 5)](#sign-in-at-the-core-as-built-st
    check as `auth_time`. So the core asks for `prompt=login`, and the check at the callback refuses
    a token whose `auth_time` is earlier than the moment the core sent this browser to sign in, with
    the minute allowed between clocks (`NOT_PROVED_NOW`). How recent: "since this sign-in began",
-   which needs no number. The owner may choose otherwise.
+   which needs no number. The owner may choose otherwise. Because of the minute allowed, a session
+   of the instance that checked the person within the minute before "Sign in" is still taken; at a
+   shared workstation that is the person who signed in a moment ago.
 4. **A re-check takes any token of the session that is in date** (from the review), even the token
    of the sign-in itself for the five minutes that it lasts, and nothing marks a token as the
    token of a sign-in rather than another token of the same instance. Zitadel's access token is
@@ -446,7 +448,7 @@ catalogue, and nothing else.
 ### The paths before sign-in
 
 `TenantFromAddress` answers these with no tenant bound, after it has refused an unknown address
-(404) and a tenant that is not active (403), and only for the method and the exact path below. Any
+(404) and a tenant that is not active (403; sign-out excepted), and only for the method and the exact path below. Any
 other method, or the path written any other way, needs a sign-in like every other path.
 
 | Request | What the core does |
@@ -486,12 +488,16 @@ The core reaches every instance inside the cell, at `NITASI_ZITADEL_API_URL`, ne
 gateway, and names the instance with Zitadel's two headers: `x-zitadel-instance-host`, the
 sign-in address that the catalogue gave, and `x-zitadel-public-host`, the host of the issuer that
 the core expects (with the port on a developer machine). Zitadel then names the instance exactly as
-`NITASI_SIGN_IN_ORIGIN` says ([point 2](#points-for-step-5)), and the core makes sure of it: before
-it uses an instance's keys it asks the instance how it names itself
-(`/.well-known/openid-configuration`), and an instance that answers anything else is not used.
+`NITASI_SIGN_IN_ORIGIN` says ([point 2](#points-for-step-5)). Before it uses an instance's keys the
+core asks the instance how it names itself (`/.well-known/openid-configuration`), and an instance
+that answers anything else is not used. This shows that Zitadel took the headers as meant, so that
+the issuer of its tokens will match; Zitadel builds that name from the header the core sent, so it
+does not show by itself which instance answered. That rests on what does: the instance is chosen by
+the sign-in address from the catalogue, the core proves itself with that instance's own application
+key, and every token must name that application.
 
-- *Key lists* (`/oauth/v2/keys`) are kept for an hour for each issuer, and read again sooner, at
-  most once a minute, when a token names a key that the list does not hold.
+- *Key lists* (`/oauth/v2/keys`) are kept for an hour for each issuer and application, and read
+  again sooner, at most once a minute, when a token names a key that the list does not hold.
 - *The core proves itself* with its key for that instance (`private_key_jwt`): a statement signed
   with RS256, issued by and about the core's application, for the instance's issuer alone, good for
   one minute, with a random `jti`. The key is read from the secrets store
@@ -499,8 +505,13 @@ it uses an instance's keys it asks the instance how it names itself
   Zitadel's key file for the very application that the catalogue names; a name from the catalogue
   is only ever a file name there.
 - *Answers* are read up to 64 KiB, within 10 seconds. A refusal of the code or of the refresh token
-  (400) is a refusal. Anything else (the core's own key refused, Zitadel in trouble, no answer) is
-  "could not be asked", which signs nobody in and signs nobody out.
+  (400 with `invalid_grant`, or `invalid_request`, which is what Zitadel 4.21 answers for a refresh
+  token used already and for an account that is not active) is a refusal. Anything else (another
+  error, the core's own key refused, Zitadel in trouble, no answer) is "could not be asked", which
+  signs nobody in and signs nobody out.
+- Once the instance has answered with tokens, the old refresh token is used up. If the answer then
+  cannot be checked, or does not pass, the new refresh token is withdrawn at once: nobody else holds
+  it, and it must keep nothing going.
 
 ### The re-check, as built
 
@@ -518,20 +529,27 @@ it uses an instance's keys it asks the instance how it names itself
 - **Two requests that find a re-check due at once.** The refresh token is good for one re-check
   (found in step 4). So in each copy of the core, one request asks the instance and the others of
   the same session wait for its answer, and the answer is kept for a minute for a request that left
-  the browser with the old cookie before the new one arrived. Nobody is signed out because another
-  request of their own was first. Across several copies of the core this does not hold: a request
+  the browser with the old cookie before the new one arrived. A request that takes its turn just
+  after another has finished takes that answer too, and an answer that moved a session on is never
+  replaced by an ending, except by signing out. Nobody is signed out because another request of
+  their own was first. Across several copies of the core this does not hold: a request
   that reaches another copy with the old cookie is answered 401 ([known limit 13](#known-limits)).
 
 ### Sign-out
 
 `POST /api/sign-out`, from a page of the address itself, takes the session cookie away and answers
-204. If the request carried a session, the core also, from inside the cell: waits for a re-check of
-it that is under way and takes the session that it gave; asks the instance once more for an ID
-token, which names the instance's own session; ends that session (`/oidc/v1/end_session` with the
-token as `id_token_hint`), so that the sign-in pages ask again; and withdraws the refresh token
-(`/oauth/v2/revoke`). Both are needed: Zitadel 4.21 goes on refreshing after its session has ended
-(found in step 5). A copy of the cookie made before keeps its session until its next re-check, which
-the instance then refuses: at most 5 minutes ([known limit 4](#known-limits)).
+204, at a suspended or closed tenant's address too. If the request carried a session of an active
+tenant, the core also, from inside the cell: waits for a re-check of it that is under way and ends
+the session that it gave instead; holds the session's turn meanwhile, so that a re-check that starts
+now waits and then finds it ended; asks the instance once more for an ID token, which names the
+instance's own session; ends that session (`/oidc/v1/end_session`, with the token as
+`id_token_hint` in a form, never in an address), so that the sign-in pages ask again; and withdraws
+the refresh token (`/oauth/v2/revoke`). Both are needed: Zitadel 4.21 goes on refreshing after its
+session has ended (found in step 5). The copy of the core that signed the person out refuses the
+cookie of each of these sessions at once, for six minutes, which covers a cookie that left the
+browser before the sign-out and one that a racing re-check gave. At any other copy such a cookie
+keeps its session until its next re-check, which the instance then refuses: at most 5 minutes
+([known limit 4](#known-limits)).
 
 ### Where requests come from
 
@@ -541,8 +559,9 @@ changes something to another's, with that other's cookie ([point 1](#points-for-
 `TenantFromAddress` therefore answers 403 `wrong_origin` to every request but GET, HEAD and
 OPTIONS, sign-out included, unless it carries exactly one `Origin`, which is the address's own
 (`NITASI_TENANT_ORIGIN`), or, without one, `Sec-Fetch-Site: same-origin`. Browsers send both with
-such requests; a request with neither is taken to come from elsewhere. The core's GET requests
-change nothing, and the core gives no CORS headers, so another page cannot read their answers.
+such requests; a request with neither is taken to come from elsewhere. GET, HEAD and OPTIONS are not
+checked, so **a module's GET must change nothing** (CLAUDE.md says so); the core gives no CORS
+headers, so another page cannot read the answers of GET.
 
 ### Who signed in, for modules
 
@@ -579,7 +598,7 @@ Tried through Zitadel's Session API with the sign-in pages' key, as step 4 did; 
 | Ending the instance's session from inside the cell, with the ID token as `id_token_hint` | Ended it (the Session API no longer finds it), and answered with the way back for a browser |
 | Refreshing after that | **Still issued new tokens**, and their access tokens are active. Only withdrawing the refresh token (`/oauth/v2/revoke`) stopped it |
 | A refresh token used a second time | Refused (400, `Errors.OIDCSession.RefreshTokenInvalid`). The newer refresh token goes on |
-| A refresh after the account was deactivated | Refused (400, `Errors.User.NotActive`); after it was reactivated, accepted again |
+| A refresh after the account was deactivated | Refused (400, `invalid_request`, `Errors.User.NotActive`); after it was reactivated, accepted again |
 | Deactivating and locking an account with the sign-in pages' key | Done, for any account ([known limit 11](#known-limits)) |
 
 ### Tests
@@ -802,8 +821,9 @@ yet be changed after setup, except through Zitadel's own console, which customer
    joins [known limit 4](tenancy.md#known-limits) of tenancy.md: whoever takes over the core
    process holds it, and every tenant's application key with it.
 4. **Up to 5 minutes' delay.** An account deactivated keeps working until the session's next
-   re-check. So does a copy of a session cookie taken before its person signed out: signing out
-   withdraws the refresh token at the instance, which refuses the copy at its next re-check.
+   re-check. So does a copy of a session cookie taken before its person signed out, at any copy of
+   the core but the one that signed them out: signing out withdraws the refresh token at the
+   instance, which refuses the copy at its next re-check.
 5. **Zitadel is needed to work.** If it cannot be reached, no one signs in, and signed-in staff are
    refused within 5 minutes. Zitadel runs with several copies (P1-29), and the hospital's
    procedures for working without the system (downtime procedures) cover the rest.

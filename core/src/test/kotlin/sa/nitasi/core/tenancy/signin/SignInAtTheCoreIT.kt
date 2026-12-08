@@ -291,10 +291,13 @@ internal class SignInAtTheCoreIT(
         cell.scratch.setStatus(suspended.id, "suspended")
         routing.refreshCatalogue()
 
-        listOf(browser.get(WHO), browser.get(TenantFromAddress.START_PATH), browser.post(TenantFromAddress.SIGN_OUT_PATH)).forEach { answer ->
+        listOf(browser.get(WHO), browser.get(TenantFromAddress.START_PATH)).forEach { answer ->
             assertThat(answer.status).describedAs("%s", answer).isEqualTo(403)
             assertThat(answer.body).isEqualTo("""{"error":"tenant_not_active"}""")
         }
+        // Its staff can still sign out, which takes the cookie away.
+        assertThat(browser.post(TenantFromAddress.SIGN_OUT_PATH).status).isEqualTo(204)
+        assertThat(browser.cookies).isEmpty()
         // The others are served as before.
         assertThat(signedIn(cell.clinicB).get(WHO).status).isEqualTo(200)
     }
@@ -330,22 +333,31 @@ internal class SignInAtTheCoreIT(
             assertThat(browser.cookies).doesNotContainKey(sessionCookie)
         }
         val callback = TenantFromAddress.CALLBACK_PATH
+        // The person is checked once, just now; each case below gets a real code of the instance for
+        // its own sign-in, so that only the rule under test stands between it and a session.
+        val checked = pages.checkedSession(cell.hospital)
+        fun codeFor(location: URI): String = query(pages.finish(cell.hospital, pages.authorize(location.toString()), checked))["code"]!!
 
-        // No sign-in under way in this browser.
-        failed(browser.get("$callback?code=made-up&state=made-up"))
+        // No sign-in under way in this browser: the code and state of another browser's.
+        val elsewhere = start(browserAt(cell.hospital))
+        failed(browser.get("$callback?code=${codeFor(elsewhere)}&state=${query(elsewhere)["state"]}"))
 
         // Another state than the one this browser was given; and the cookie of the sign-in is used up.
-        val state = query(start(browser))["state"]!!
-        failed(browser.get("$callback?code=made-up&state=x$state"))
+        val first = start(browser)
+        val state = query(first)["state"]!!
+        val code = codeFor(first)
+        failed(browser.get("$callback?code=$code&state=x$state"))
         assertThat(browser.cookies).isEmpty()
-        failed(browser.get("$callback?code=made-up&state=$state"))
+        failed(browser.get("$callback?code=$code&state=$state"))
 
-        // The instance said no.
-        val again = query(start(browser))["state"]!!
-        failed(browser.get("$callback?error=access_denied&state=$again"))
+        // The instance said no, though it gave a code as well.
+        val again = start(browser)
+        failed(browser.get("$callback?error=access_denied&code=${codeFor(again)}&state=${query(again)["state"]}"))
 
         // Begun more than ten minutes ago.
-        val late = query(start(browser))["state"]!!
+        val lateStart = start(browser)
+        val late = query(lateStart)["state"]!!
+        val lateCode = codeFor(lateStart)
         val sealed = browser.cookies.getValue(underWayCookie)
         val now = Instant.now()
         val underWay = SignInUnderWay.read(Seal(SessionKeys.of(cell.sessionKey)).open(Seal.Purpose.SIGN_IN_UNDER_WAY, browser.address, sealed)!!)!!
@@ -355,7 +367,11 @@ internal class SignInAtTheCoreIT(
         browser.cookies[underWayCookie] = sealedByHand(
             cell.sessionKey, "sign-in-under-way", browser.address, json.writeValueAsBytes(written), keyLabel = "sign-in-under-way/${now.epochSecond / 3600}",
         )
-        failed(browser.get("$callback?code=made-up&state=$late"))
+        failed(browser.get("$callback?code=$lateCode&state=$late"))
+
+        // And the same person, with nothing broken, is signed in.
+        val good = start(browser)
+        assertThat(browser.get("$callback?code=${codeFor(good)}&state=${query(good)["state"]}").header("location")).isEqualTo("/")
     }
 
     @Test

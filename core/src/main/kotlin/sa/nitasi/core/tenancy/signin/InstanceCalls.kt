@@ -225,8 +225,8 @@ internal class ZitadelInstanceCalls(
      * core asks from inside the cell, so a browser cannot leave it out. True if the instance took it.
      */
     override fun endSession(instance: InstanceOfAddress, idToken: String): Boolean = try {
-        val query = encoded("id_token_hint" to idToken, "client_id" to instance.clientId)
-        val answer = send(instance, HttpRequest.newBuilder(zitadel.resolve("/oidc/v1/end_session?$query")).GET())
+        // As a form, so that the token is in no address that a log of Zitadel or of the cell keeps.
+        val answer = post(instance, "/oidc/v1/end_session", "id_token_hint" to idToken, "client_id" to instance.clientId)
         // Zitadel answers with the way back for a browser, which the core does not follow.
         answer.status in 200..399
     } catch (e: SignInUnavailable) {
@@ -260,8 +260,15 @@ internal class ZitadelInstanceCalls(
                 val refreshToken = written?.text("refresh_token")?.takeIf { it.isNotEmpty() && it.length <= LONGEST_REFRESH_TOKEN }
                 if (idToken == null || refreshToken == null) InstanceCalls.Answer.Unreachable("the instance answered without an ID token or a refresh token") else InstanceCalls.Answer.Tokens(idToken, refreshToken)
             }
-            // RFC 6749: 400 when the code or the refresh token is not good. Zitadel says why in the description.
-            400 -> InstanceCalls.Answer.Refused(listOfNotNull(written?.text("error"), written?.text("error_description")).joinToString(": ").let(::forTheLog))
+            // RFC 6749: 400 `invalid_grant` when the code or the refresh token is not good. Zitadel 4.21
+            // says `invalid_request` for a refresh token used already and for an account no longer
+            // active (found in step 5). Any other error is the core's own request or key at fault, which
+            // signs nobody out.
+            400 -> if (written?.text("error") in REFUSALS) {
+                InstanceCalls.Answer.Refused(listOfNotNull(written?.text("error"), written?.text("error_description")).joinToString(": ").let(::forTheLog))
+            } else {
+                InstanceCalls.Answer.Unreachable("the instance did not take the core's request: ${forTheLog(written?.text("error") ?: "")} ${forTheLog(written?.text("error_description") ?: "")}")
+            }
             // 401 is the core's own proof refused: its key, not the person. Nobody is signed out for that.
             else -> InstanceCalls.Answer.Unreachable("the instance answered ${answer.status}: ${forTheLog(written?.text("error_description") ?: written?.text("error") ?: "")}")
         }
@@ -323,6 +330,9 @@ internal class ZitadelInstanceCalls(
 
         /** As a session keeps one. */
         const val LONGEST_REFRESH_TOKEN = 2000
+
+        /** The errors of the token endpoint that say the person's code or refresh token is not good (any more). */
+        private val REFUSALS = setOf("invalid_grant", "invalid_request")
 
         /** What Zitadel says when it refuses, cut to what a log line should hold. */
         private fun forTheLog(text: String): String = text.filter { it.isLetterOrDigit() || it in " .:_-" }.take(120)

@@ -231,7 +231,9 @@ class TenantFromAddressTest {
         assertThat(run("clinic-a.nitasi.test", path = "/api/sign-out", method = "POST", signIn = SignIn.None, paths = paths, chain = never).status).isEqualTo(403)
         // And a suspended tenant's address starts no sign-in.
         assertThat(run("clinic-b.nitasi.test", path = "/api/sign-in/start", signIn = SignIn.None, paths = paths, chain = never).status).isEqualTo(403)
-        assertThat(reached).hasSize(3)
+        // But its staff can still sign out, which takes the cookie away and reads nothing of the tenant.
+        run("clinic-b.nitasi.test", path = "/api/sign-out", method = "POST", headers = mapOf("Origin" to "https://clinic-b.nitasi.test"), signIn = SignIn.None, paths = paths, chain = never)
+        assertThat(reached).hasSize(4).last().isEqualTo("sign-out bound=false")
     }
 
     @Test

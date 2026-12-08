@@ -90,6 +90,8 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
 - Read the current tenant with `CurrentTenant`. Bind one with `TenantBinder` only in a place
   listed in `TenantBindingPlaces`; adding a place needs the owner's agreement. Work handed to
   another thread has no tenant; let it fail rather than give it one.
+- A request that changes anything is a POST, PUT, PATCH or DELETE, never a GET. The core checks
+  only those for where they come from (`docs/sign-in.md`, "Where requests come from").
 - Read the account that signed in with `CurrentAccount`. It is bound with the tenant for a request
   after sign-in, and means something only with that tenant. Work that no person started, such as
   an event consumer or a job, has none.

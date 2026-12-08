@@ -140,7 +140,7 @@ class ZitadelInstanceCallsTest {
             assertThat(sent.headers.allValues("x-zitadel-public-host")).containsExactly("clinic-a.login.nitasi.test")
         }
         assertThat(http.sent.map { "${it.method} ${it.uri.path}" }).containsExactly(
-            "GET /.well-known/openid-configuration", "GET /oauth/v2/keys", "POST /oauth/v2/token", "POST /oauth/v2/token", "POST /oauth/v2/revoke", "GET /oidc/v1/end_session",
+            "GET /.well-known/openid-configuration", "GET /oauth/v2/keys", "POST /oauth/v2/token", "POST /oauth/v2/token", "POST /oauth/v2/revoke", "POST /oidc/v1/end_session",
         )
 
         val code = form(http.sent[2].body)
@@ -150,7 +150,8 @@ class ZitadelInstanceCallsTest {
         assertThat(http.sent[2].headers.firstValue("Content-Type")).hasValue("application/x-www-form-urlencoded")
         assertThat(form(http.sent[3].body)).containsEntry("grant_type", "refresh_token").containsEntry("refresh_token", "the-refresh-token")
         assertThat(form(http.sent[4].body)).containsEntry("token", "the-refresh-token").containsEntry("token_type_hint", "refresh_token")
-        assertThat(form(http.sent[5].uri.rawQuery)).containsEntry("id_token_hint", "a.b.c").containsEntry("client_id", instance.clientId)
+        assertThat(http.sent[5].uri.rawQuery).describedAs("the ID token in no address").isNull()
+        assertThat(form(http.sent[5].body)).containsEntry("id_token_hint", "a.b.c").containsEntry("client_id", instance.clientId)
 
         // The core proves itself with its key: a statement for this instance alone, good for one minute.
         val assertion = code.getValue("client_assertion").split('.')
@@ -187,6 +188,12 @@ class ZitadelInstanceCallsTest {
         // A refresh token that is not good any more, or an account that is not active: the session ends.
         assertThat(answer(400, """{"error":"invalid_request","error_description":"Errors.User.NotActive"}"""))
             .isEqualTo(InstanceCalls.Answer.Refused("invalid_request: Errors.User.NotActive"))
+        assertThat(answer(400, """{"error":"invalid_grant"}""")).isInstanceOf(InstanceCalls.Answer.Refused::class.java)
+        // Any other refusal is the core's own request at fault, which signs nobody out.
+        listOf("invalid_client", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "x").forEach { error ->
+            assertThat(answer(400, """{"error":"$error"}""")).describedAs(error).isInstanceOf(InstanceCalls.Answer.Unreachable::class.java)
+        }
+        assertThat(answer(400, "not json")).isInstanceOf(InstanceCalls.Answer.Unreachable::class.java)
         // The core's own proof refused, or Zitadel in trouble: nobody is signed out for it.
         listOf(401, 403, 404, 500, 502, 503, 302).forEach { status ->
             assertThat(answer(status, """{"error":"x"}""")).describedAs("%d", status).isInstanceOf(InstanceCalls.Answer.Unreachable::class.java)

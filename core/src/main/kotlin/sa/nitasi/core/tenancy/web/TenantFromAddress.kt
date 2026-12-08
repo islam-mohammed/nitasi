@@ -43,7 +43,8 @@ internal interface BeforeSignIn {
  *    Nothing else names the tenant: not `X-Forwarded-Host` or `Forwarded` (the core does not
  *    read them, see application.yaml), not another header, a query parameter or the body.
  * 2. An address that the catalogue does not list, or that leads to a tenant still being set up,
- *    is answered 404 with no detail. A tenant that is suspended or closed is answered 403.
+ *    is answered 404 with no detail. A tenant that is suspended or closed is answered 403, except
+ *    that its staff can still sign out.
  * 3. A request that may change something (any method but GET, HEAD and OPTIONS) must come from a
  *    page of this very address: its `Origin`, or the browser's `Sec-Fetch-Site: same-origin` where
  *    it sends no origin. Otherwise 403. Every tenant's address under the Nitasi domain is the same
@@ -77,12 +78,15 @@ internal class TenantFromAddress(
         val address = addressOf(request.serverName) ?: return refuse(response, Refusal.NOT_FOUND)
         val tenant = snapshot.byAddress[address]
         if (tenant == null || tenant.status == "setting_up") return refuse(response, Refusal.NOT_FOUND)
-        if (!tenant.isActive) return refuse(response, Refusal.NOT_ACTIVE)
 
         if (request.method !in SAFE_METHODS && !fromThisAddress(request, address)) {
             security.warn("Refused a {} request at {} from another origin ({})", request.method, address, request.getHeader("Origin")?.take(100) ?: request.getHeader("Sec-Fetch-Site")?.take(20))
             return refuse(response, Refusal.WRONG_ORIGIN)
         }
+        // Signing out is answered at a suspended or closed tenant's address too: it takes the
+        // cookie away, and reads nothing of the tenant.
+        if (request.method == "POST" && request.requestURI == SIGN_OUT_PATH) return beforeSignIn.signOut(request, response)
+        if (!tenant.isActive) return refuse(response, Refusal.NOT_ACTIVE)
 
         when (request.method to request.requestURI) {
             "GET" to SIGN_IN_PAGE_PATH -> {
@@ -92,7 +96,6 @@ internal class TenantFromAddress(
             }
             "GET" to START_PATH -> return beforeSignIn.start(request, response)
             "GET" to CALLBACK_PATH -> return beforeSignIn.callback(request, response)
-            "POST" to SIGN_OUT_PATH -> return beforeSignIn.signOut(request, response)
         }
 
         when (val signIn = signInCheck.check(request, response)) {

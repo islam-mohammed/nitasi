@@ -211,7 +211,7 @@ class SignInFlowTest {
         // The instance said no.
         val refused = Browser(ADDRESS_A)
         val no = refused.start()
-        failed(refused.callback("error" to "access_denied", "state" to no.getValue("state")))
+        failed(refused.callback("error" to "access_denied", "state" to no.getValue("state"), "code" to instances.code(instance, no, account, clock.instant())))
         // No code.
         val empty = Browser(ADDRESS_A)
         failed(empty.callback("state" to empty.start().getValue("state")))
@@ -352,13 +352,105 @@ class SignInFlowTest {
     }
 
     @Test
+    fun `a sign-out that meets a re-check under way ends the session that the re-check gave, and its cookie is refused at once`() {
+        val browser = signedIn()
+        val first = browser.session
+        clock.move(Duration.ofMinutes(5))
+        val cookies = browser.cookies.toMap()
+        instances.slow = CountDownLatch(1)
+        instances.entered = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            // A request of the page finds the re-check due and asks the instance; the person signs out meanwhile.
+            val page = pool.submit(Callable { MockHttpServletResponse().let { response -> flow.check(request(ADDRESS_A, "/api/x", cookies), response) to response } })
+            assertThat(instances.entered!!.await(5, TimeUnit.SECONDS)).isTrue()
+            val out = pool.submit(Callable { MockHttpServletResponse().also { flow.signOut(request(ADDRESS_A, "/api/sign-out", cookies, "POST"), it) } })
+            Thread.sleep(200)
+            instances.slow!!.countDown()
+            val (answer, response) = page.get(10, TimeUnit.SECONDS)
+            assertThat(out.get(10, TimeUnit.SECONDS).status).isEqualTo(204)
+
+            // The page's request went on, with a new session...
+            assertThat(answer).isInstanceOf(SignIn.Valid::class.java)
+            val given = response.getHeaders("Set-Cookie").single().substringAfter('=').substringBefore(';')
+            val next = Session.read(seal.open(Seal.Purpose.SESSION, ADDRESS_A, given)!!)!!
+            assertThat(next.refreshToken).isNotEqualTo(first.refreshToken)
+            // ...which sign-out ended at the instance, its refresh token withdrawn.
+            assertThat(instances.ended).containsExactly(first.instanceSession)
+            assertThat(instances.live).isEmpty()
+            // Should that cookie reach the browser after sign-out's answer, it is refused at once.
+            assertThat(Browser(ADDRESS_A).apply { this.cookies["__Host-nitasi-session"] = given }.check().first).isEqualTo(SignIn.Invalid)
+            assertThat(Browser(ADDRESS_A).apply { this.cookies.putAll(cookies) }.check().first).isEqualTo(SignIn.Invalid)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a re-check that starts while the person signs out finds the session ended, and asks nothing`() {
+        val browser = signedIn()
+        clock.move(Duration.ofMinutes(5))
+        val cookies = browser.cookies.toMap()
+        instances.slow = CountDownLatch(1)
+        instances.entered = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val out = pool.submit(Callable { MockHttpServletResponse().also { flow.signOut(request(ADDRESS_A, "/api/sign-out", cookies, "POST"), it) } })
+            // Sign-out is asking the instance; a request of the page arrives with the same cookie, due for its re-check.
+            assertThat(instances.entered!!.await(5, TimeUnit.SECONDS)).isTrue()
+            val page = pool.submit(Callable { flow.check(request(ADDRESS_A, "/api/x", cookies), MockHttpServletResponse()) })
+            Thread.sleep(200)
+            instances.slow!!.countDown()
+            assertThat(page.get(10, TimeUnit.SECONDS)).isEqualTo(SignIn.Invalid)
+            assertThat(out.get(10, TimeUnit.SECONDS).status).isEqualTo(204)
+            // Only sign-out asked the instance.
+            assertThat(instances.refreshes.get()).isEqualTo(1)
+            assertThat(instances.live).isEmpty()
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `an answer of the instance that cannot be checked keeps no refresh token alive`() {
+        val browser = signedIn()
+        clock.move(Duration.ofMinutes(6))
+        // The instance signs with a key that its list does not hold yet, and the list cannot be read again.
+        instances.newKey = true
+        instances.keyListFails = true
+        assertThat(browser.check().first).isEqualTo(SignIn.Invalid)
+        assertThat(instances.refreshes.get()).isEqualTo(1)
+        assertThat(instances.live).isEmpty()
+
+        // At the callback too.
+        instances.newKey = false
+        val other = Browser(ADDRESS_A)
+        val asked = other.start()
+        instances.newKey = true
+        clock.move(Duration.ofMinutes(2))
+        failed(other.callback("code" to instances.code(SignInCell.instanceOf(ADDRESS_A), asked, account, clock.instant()), "state" to asked.getValue("state")), "unavailable")
+        assertThat(instances.live).isEmpty()
+    }
+
+    @Test
+    fun `a session of another tenant, which only a holder of the session key could seal here, is ended and its refresh token sent nowhere`() {
+        val browser = signedIn(ADDRESS_A)
+        val forged = Browser(ADDRESS_B).apply { cookies["__Host-nitasi-session"] = sealedByHand(key, "session", ADDRESS_B, browser.session.write()) }
+        // Within its five minutes it opens, and TenantFromAddress refuses it for naming another tenant.
+        assertThat(forged.check().first).isEqualTo(SignIn.Valid(SignInCell.clinicA, AccountId(account)))
+        clock.move(Duration.ofMinutes(5))
+        assertThat(forged.check().first).isEqualTo(SignIn.Invalid)
+        assertThat(instances.refreshes.get()).isZero()
+    }
+
+    @Test
     fun `the answer of one session's re-check is never given to another session`() {
         // Only a holder of the session key could make two sessions with one refresh token.
         val browser = signedIn()
         val session = browser.session
         clock.move(Duration.ofMinutes(5))
         assertThat(browser.check().first).isInstanceOf(SignIn.Valid::class.java)
-        ("UNCHECKED_CAST")
+        @Suppress("UNCHECKED_CAST")
         val written = json.readValue(session.write(), LinkedHashMap::class.java) as LinkedHashMap<String, Any>
         written["account"] = "348213051230990501"
         val another = Browser(ADDRESS_A).apply { cookies["__Host-nitasi-session"] = sealedByHand(key, "session", ADDRESS_A, json.writeValueAsBytes(written)) }
@@ -388,10 +480,12 @@ class SignInFlowTest {
         assertThat(instances.revoked).hasSize(1)
         assertThat(instances.live).isEmpty()
 
-        // A copy of the cookie from before is refused at its next re-check.
-        clock.move(Duration.ofMinutes(5))
+        // A copy of the cookie from before is refused at once in this copy of the core...
         val copy = Browser(ADDRESS_A).apply { cookies.putAll(kept) }
         assertThat(copy.check().first).isEqualTo(SignIn.Invalid)
+        // ...and anywhere at its next re-check, for the instance no longer takes its refresh token.
+        clock.move(Duration.ofMinutes(7))
+        assertThat(Browser(ADDRESS_A).apply { cookies.putAll(kept) }.check().first).isEqualTo(SignIn.Invalid)
 
         // Without a session there is nothing to end, and the answer is the same.
         assertThat(Browser(ADDRESS_A).signOut().status).isEqualTo(204)
@@ -435,6 +529,15 @@ internal class StandInInstances(private val clock: Clock) : InstanceCalls {
     @Volatile var refuseEverything = false
     @Volatile var slow: CountDownLatch? = null
 
+    /** Counted down when a refresh reaches the instance, before [slow] holds it. */
+    @Volatile var entered: CountDownLatch? = null
+
+    /** The key list cannot be read, while tokens are still given. */
+    @Volatile var keyListFails = false
+
+    /** Tokens are signed with a key that the key list does not hold, as just after the instance changed its key. */
+    @Volatile var newKey = false
+
     private val random = SecureRandom()
     private fun randomText() = base64Url(ByteArray(24).also(random::nextBytes))
 
@@ -445,7 +548,7 @@ internal class StandInInstances(private val clock: Clock) : InstanceCalls {
     override fun callbackOf(instance: InstanceOfAddress) = "https://${instance.address}/api/sign-in/callback"
 
     override fun keyList(instance: InstanceOfAddress): ByteArray {
-        if (!answering) throw SignInUnavailable("not answering")
+        if (!answering || keyListFails) throw SignInUnavailable("not answering")
         return SignInCell.zitadelOf(instance.tenant).keyList()
     }
 
@@ -458,6 +561,7 @@ internal class StandInInstances(private val clock: Clock) : InstanceCalls {
     }
 
     override fun refresh(instance: InstanceOfAddress, refreshToken: String): InstanceCalls.Answer {
+        entered?.countDown()
         slow?.await(10, TimeUnit.SECONDS)
         if (!answering) return InstanceCalls.Answer.Unreachable("not answering")
         refreshes.incrementAndGet()
@@ -481,8 +585,10 @@ internal class StandInInstances(private val clock: Clock) : InstanceCalls {
     private fun tokens(grant: Grant, nonce: String): InstanceCalls.Answer.Tokens {
         val now = clock.instant().epochSecond
         val instance = grant.instance
-        val idToken = SignInCell.zitadelOf(instance.tenant).token(
-            mapOf(
+        val signing = SignInCell.zitadelOf(instance.tenant)
+        val idToken = signing.token(
+            header = mapOf("alg" to "RS256", "kid" to if (newKey) "a-key-not-listed-yet" else signing.keyId, "typ" to "JWT"),
+            claims = mapOf(
                 "iss" to instance.issuer, "sub" to grant.account, "aud" to listOf(instance.clientId, "348213051230990300"), "azp" to instance.clientId,
                 "iat" to now, "exp" to now + 300, "auth_time" to grant.provedAt.epochSecond, "nonce" to nonce,
                 "amr" to listOf("pwd", "otp", "mfa"), "sid" to grant.instanceSession,

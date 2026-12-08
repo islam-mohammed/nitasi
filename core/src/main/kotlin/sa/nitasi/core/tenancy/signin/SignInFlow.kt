@@ -84,14 +84,14 @@ internal class KeyLists(private val calls: InstanceCalls, private val clock: Clo
 
     /** The key list of [instance]. */
     fun of(instance: InstanceOfAddress): InstanceKeys {
-        val known = held[instance.issuer]
+        val known = held[keyOf(instance)]
         if (known != null && clock.instant().isBefore(known.readAt.plus(KEPT))) return known.keys
         return read(instance)
     }
 
     /** The key list of [instance] read again, or null if it was read less than [AT_MOST_EVERY] ago: then a key it lacks is not new. */
     fun renewed(instance: InstanceOfAddress): InstanceKeys? {
-        val known = held[instance.issuer]
+        val known = held[keyOf(instance)]
         if (known != null && clock.instant().isBefore(known.readAt.plus(AT_MOST_EVERY))) return null
         return read(instance)
     }
@@ -102,9 +102,12 @@ internal class KeyLists(private val calls: InstanceCalls, private val clock: Clo
         } catch (e: IllegalArgumentException) {
             throw SignInUnavailable("The key list of $instance is not one the core uses: ${e.message}", e)
         }
-        held[instance.issuer] = Held(keys, clock.instant())
+        held[keyOf(instance)] = Held(keys, clock.instant())
         return keys
     }
+
+    /** By issuer and application: a sign-in address given to another instance later does not find the keys of the one before. */
+    private fun keyOf(instance: InstanceOfAddress) = "${instance.issuer}\n${instance.clientId}"
 
     companion object {
         val KEPT: Duration = Duration.ofHours(1)
@@ -145,7 +148,7 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
         class Continued(val session: Session) : Outcome
 
         /** The session is over: the instance refused, its answer did not pass the check, or the person signed out. [why] is for the security log. */
-        data class Ended(val why: String) : Outcome
+        data class Ended(val why: String, val signedOut: Boolean = false) : Outcome
 
         /** The instance could not be asked. The session is neither ended nor moved on. */
         data class Unavailable(val why: String) : Outcome
@@ -160,25 +163,59 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
     fun recheck(session: Session, instance: InstanceOfAddress): Outcome = once(session, instance) { ask(session, instance) }
 
     /**
-     * Ends [session] at [instance] when the person signs out, after any re-check of it that is under
-     * way, and with the session that such a re-check gave if there was one. Requests of this copy of
-     * the core that bring its cookie afterwards are refused, even those that left the browser first.
+     * True if the person of [session] signed out at this copy of the core within the last
+     * [SIGNED_OUT_KEPT]. Such a cookie is refused here even before its re-check is due: one that
+     * left the browser before sign-out, or one that a re-check racing the sign-out gave.
+     */
+    fun signedOut(session: Session, instance: InstanceOfAddress): Boolean =
+        (recent[keyOf(session, instance)]?.takeIf { clock.instant().isBefore(it.until) }?.outcome as? Outcome.Ended)?.signedOut == true
+
+    /**
+     * Ends [session] at [instance] when the person signs out. A re-check of it that is under way is
+     * waited for, and the session that a re-check gave is ended instead; while the core asks the
+     * instance, a re-check that starts waits and then finds the session ended. Every session of the
+     * chain is marked as signed out, so that this copy of the core refuses its cookie at once.
      */
     fun end(session: Session, instance: InstanceOfAddress): SignOut {
-        val key = keyOf(session, instance)
-        val underWay = running[key]?.let { other ->
-            try {
-                other.get(WAIT.toMillis(), TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {
-                null
+        val signedOut = Outcome.Ended("signed out", signedOut = true)
+        val chain = mutableListOf(session)
+        try {
+            repeat(CHAIN) {
+                val current = chain.last()
+                val key = keyOf(current, instance)
+                val latest = recent[key]?.takeIf { clock.instant().isBefore(it.until) }?.outcome
+                val next = (latest?.let { forThe(current, it) } as? Outcome.Continued)?.session
+                when {
+                    next != null -> chain += next
+                    latest is Outcome.Ended -> return SignOut(endedThere = false, withdrawn = false)
+                    else -> {
+                        val mine = CompletableFuture<Outcome>()
+                        val other = running.putIfAbsent(key, mine)
+                        if (other != null) {
+                            waitFor(other)
+                        } else {
+                            try {
+                                val earlier = kept(key)
+                                if (earlier == null) {
+                                    // Marked first: a re-check that starts from here on finds the session ended.
+                                    keep(key, signedOut, SIGNED_OUT_KEPT)
+                                    mine.complete(signedOut)
+                                    return signOut(current, instance)
+                                }
+                                // A re-check finished just before: follow it on the next turn.
+                                mine.complete(earlier)
+                            } finally {
+                                if (!mine.isDone) mine.complete(signedOut)
+                                running.remove(key, mine)
+                            }
+                        }
+                    }
+                }
             }
+            return SignOut(endedThere = false, withdrawn = false)
+        } finally {
+            chain.forEach { keep(keyOf(it, instance), signedOut, SIGNED_OUT_KEPT) }
         }
-        val latest = underWay ?: recent[key]?.takeIf { clock.instant().isBefore(it.until) }?.outcome
-        val current = (latest?.let { forThe(session, it) } as? Outcome.Continued)?.session ?: session
-        val result = signOut(current, instance)
-        keep(key, Outcome.Ended("signed out"))
-        if (current !== session) keep(keyOf(current, instance), Outcome.Ended("signed out"))
-        return result
     }
 
     /** What signing out did at the instance. */
@@ -186,28 +223,22 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
 
     private fun once(session: Session, instance: InstanceOfAddress, work: () -> Outcome): Outcome {
         val key = keyOf(session, instance)
-        recent[key]?.takeIf { clock.instant().isBefore(it.until) }?.let { return forThe(session, it.outcome) }
+        kept(key)?.let { return forThe(session, it) }
         val mine = CompletableFuture<Outcome>()
         val other = running.putIfAbsent(key, mine)
-        if (other != null) {
-            return try {
-                forThe(session, other.get(WAIT.toMillis(), TimeUnit.MILLISECONDS))
-            } catch (_: TimeoutException) {
-                Outcome.Unavailable("another request's re-check of the session took longer than ${WAIT.seconds} seconds")
-            } catch (_: ExecutionException) {
-                Outcome.Unavailable("another request's re-check of the session failed")
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                Outcome.Unavailable("interrupted while waiting for another request's re-check of the session")
-            }
-        }
+        if (other != null) return waitFor(other)?.let { forThe(session, it) } ?: Outcome.Unavailable("another request's re-check of the session did not answer in time")
         try {
+            // Another request may have finished between the first look and taking the turn.
+            kept(key)?.let { earlier ->
+                mine.complete(earlier)
+                return forThe(session, earlier)
+            }
             val outcome = try {
                 work()
             } catch (e: SignInUnavailable) {
                 Outcome.Unavailable(e.message.orEmpty())
             }
-            if (outcome !is Outcome.Unavailable) keep(key, outcome)
+            if (outcome !is Outcome.Unavailable) keep(key, outcome, KEPT)
             mine.complete(outcome)
             return outcome
         } catch (e: Throwable) {
@@ -218,10 +249,29 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
         }
     }
 
-    private fun keep(key: String, outcome: Outcome) {
+    /** The outcome kept for [key], if it is still kept. */
+    private fun kept(key: String): Outcome? = recent[key]?.takeIf { clock.instant().isBefore(it.until) }?.outcome
+
+    /** The outcome of another request's re-check, or null if it did not come in time. */
+    private fun waitFor(other: CompletableFuture<Outcome>): Outcome? = try {
+        other.get(WAIT.toMillis(), TimeUnit.MILLISECONDS)
+    } catch (_: TimeoutException) {
+        null
+    } catch (_: ExecutionException) {
+        null
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
+    }
+
+    /** Keeps [outcome] for [key] for [lasting]. A session that went on is never replaced by an ending, except by signing out. */
+    private fun keep(key: String, outcome: Outcome, lasting: Duration) {
         val now = clock.instant()
         recent.entries.removeIf { !now.isBefore(it.value.until) }
-        recent[key] = Kept(outcome, now.plus(KEPT))
+        recent.compute(key) { _, held ->
+            val replaces = held == null || !now.isBefore(held.until) || held.outcome !is Outcome.Continued || (outcome as? Outcome.Ended)?.signedOut == true
+            if (replaces) Kept(outcome, now.plus(lasting)) else held
+        }
     }
 
     /** [outcome] as the answer for [session]: a session that went on is given only to the session it came from. */
@@ -239,14 +289,23 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
             is InstanceCalls.Answer.Unreachable -> Outcome.Unavailable(answer.reason)
             is InstanceCalls.Answer.Refused -> Outcome.Ended("the instance refused the refresh token (${answer.error})")
             is InstanceCalls.Answer.Tokens -> {
-                val now = clock.instant()
-                when (val checked = checkedWithKeys(keyLists, instance) { keys -> CheckedToken.atRecheck(answer.idToken, instance, keys, session, askedAt, now) }) {
+                // From here the old refresh token is used up. If the answer cannot be checked, the new
+                // one is withdrawn: nobody else holds it, and it must keep nothing going.
+                val checked = try {
+                    // Never earlier than the question, even if this machine's clock stepped back.
+                    val now = maxOf(clock.instant(), askedAt)
+                    checkedWithKeys(keyLists, instance) { keys -> CheckedToken.atRecheck(answer.idToken, instance, keys, session, askedAt, now) } to now
+                } catch (e: SignInUnavailable) {
+                    calls.revoke(instance, answer.refreshToken)
+                    return Outcome.Ended("the instance's answer could not be checked: ${e.message}")
+                }
+                when (val token = checked.first) {
                     is TokenAnswer.Refused -> {
-                        // Nobody else holds the new refresh token; it should keep nothing going.
                         calls.revoke(instance, answer.refreshToken)
-                        Outcome.Ended(checked.why.name)
+                        Outcome.Ended(token.why.name)
                     }
-                    is TokenAnswer.Counts -> session.rechecked(checked.token, answer.refreshToken, now)?.let(Outcome::Continued) ?: Outcome.Ended("the session was over by the time the instance answered")
+                    is TokenAnswer.Counts -> session.rechecked(token.token, answer.refreshToken, checked.second)?.let(Outcome::Continued)
+                        ?: Outcome.Ended("the session was over by the time the instance answered").also { calls.revoke(instance, answer.refreshToken) }
                 }
             }
         }
@@ -271,8 +330,14 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
         /** How long an answer is given to later requests of the same session: longer than a request takes to leave the browser. */
         val KEPT: Duration = Duration.ofMinutes(1)
 
+        /** How long a signed-out session is refused here before its re-check: as long as a cookie goes without one, and a minute more. */
+        val SIGNED_OUT_KEPT: Duration = SignInFlow.RECHECK_EVERY.plus(KEPT)
+
         /** How long a request waits for another request's re-check: longer than the instance is given to answer. */
         val WAIT: Duration = Duration.ofSeconds(25)
+
+        /** How many re-checks in a row sign-out follows; a session re-checks once every five minutes. */
+        private const val CHAIN = 4
     }
 }
 
@@ -318,10 +383,18 @@ internal class SignInFlow(
 
     private fun goingOn(request: HttpServletRequest, response: HttpServletResponse, session: Session): SignIn {
         val now = clock.instant()
+        val atThisAddress = instanceOf(request)
+        // Signed out here a moment ago: refused at once, though not yet due for its re-check.
+        if (atThisAddress != null && rechecks.signedOut(session, atThisAddress)) {
+            response.addHeader(SET_COOKIE, sessionCookie.takingAway())
+            return SignIn.Invalid
+        }
         if (now.isBefore(session.recheckedAt.plus(RECHECK_EVERY))) return SignIn.Valid(session.tenant, AccountId(session.account))
-        val instance = instanceOf(request)
+        // The seal holds a session only for an address of its own tenant; a session of another tenant
+        // here was sealed by a holder of the session key, and its refresh token goes to no instance.
+        val instance = atThisAddress?.takeIf { it.tenant == session.tenant }
         if (instance == null) {
-            security.warn("Ended {} at {}: the address has no sign-in now", session, request.serverName)
+            security.warn("Ended {} at {}: the address has no sign-in now, or is another tenant's", session, request.serverName)
             response.addHeader(SET_COOKIE, sessionCookie.takingAway())
             return SignIn.Invalid
         }
@@ -390,7 +463,8 @@ internal class SignInFlow(
         if (state == null || !MessageDigest.isEqual(state.toByteArray(Charsets.UTF_8), underWay.state.toByteArray(Charsets.UTF_8))) {
             return refused(request, response, "the answer is not for the sign-in under way in this browser (state)")
         }
-        request.getParameterValues("error")?.let { said -> return refused(request, response, "the instance answered ${said.joinToString { it.take(60) }}") }
+        // Whatever the address bar says goes to the log only as letters, digits and a few signs.
+        request.getParameterValues("error")?.let { said -> return refused(request, response, "the instance answered ${said.joinToString { it.filter { c -> c.isLetterOrDigit() || c in "_.-" }.take(60) }}") }
         val code = request.getParameterValues("code")?.singleOrNull()?.takeIf { it.isNotEmpty() && it.length <= LONGEST_CODE }
             ?: return refused(request, response, "the answer has no code")
 
@@ -401,7 +475,14 @@ internal class SignInFlow(
                 is InstanceCalls.Answer.Refused -> refused(request, response, "the instance refused the code (${answer.error})")
                 is InstanceCalls.Answer.Tokens -> {
                     val now = clock.instant()
-                    when (val checked = checkedWithKeys(keyLists, instance) { keys -> CheckedToken.atCallback(answer.idToken, instance, keys, underWay.nonce, minOf(began, now), now) }) {
+                    // The refresh token is the core's from here: if the answer cannot be checked, it is withdrawn.
+                    val checkedAnswer = try {
+                        checkedWithKeys(keyLists, instance) { keys -> CheckedToken.atCallback(answer.idToken, instance, keys, underWay.nonce, minOf(began, now), now) }
+                    } catch (e: SignInUnavailable) {
+                        calls.revoke(instance, answer.refreshToken)
+                        throw e
+                    }
+                    when (val checked = checkedAnswer) {
                         is TokenAnswer.Refused -> {
                             calls.revoke(instance, answer.refreshToken)
                             refused(request, response, checked.why.name)
