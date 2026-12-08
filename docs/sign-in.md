@@ -1,6 +1,8 @@
 # Sign-in: who may act for a customer
 
-**Status: design, 2 December 2026. No step is built yet; see [Build order](#build-order).**
+**Status: design of 2 December 2026, being built step by step. Steps 1 to 4 and 8 are built, each
+with an "as built" part below; steps 5 to 7 are not, so nobody can sign in to Nitasi yet. See
+[Build order](#build-order).**
 Task P1-02. The owner chose Zitadel as the identity server on 1 December 2026, and accepted the
 recommendation on each open point on 2 December 2026. Both are recorded under
 [Choosing the identity server](#choosing-the-identity-server) and [Decisions](#decisions).
@@ -163,6 +165,222 @@ the accounts live in the instance.
 
 **Other clients.** The mobile app and integrations will send a token rather than a cookie. They are
 not part of P1-02; when they come, they are checked by the same rules against the same instance.
+
+### The check of a sign-in, as built (step 4)
+
+The check and the sealed session are in `sa.nitasi.core.tenancy.signin`, inside the tenancy module.
+Nothing uses them yet: the core still answers "no sign-in" to every request (`NoSignInYet`) until
+step 5. They read no database and make no network call; fetching a token or a key list from an
+instance is step 5.
+
+**One chain from the address to the session.** Each of these can be made in the ways listed and in
+no other, so a session's tenant always leads back to an address that the catalogue lists:
+
+| Class | The only ways to get one | What that guarantees |
+| --- | --- | --- |
+| `InstanceOfAddress` | From the request's address, through the catalogue | The instance, its issuer and the core's application come from the address. There is none for an address that the catalogue does not list, a tenant that is not active, an address with no sign-in address, or a tenant with no application |
+| `InstanceKeys` | From the key list that the instance of an address answered | A key list says which instance it was read from, and the check refuses it for any other |
+| `CheckedToken` | From a token that passed the check, at the callback or at a re-check. It says which of the two it passed | Its tenant is the tenant of the address. No token names a tenant |
+| `Seal.Opened` | From a sealed text that a key of a `Seal` opens, for the purpose it was sealed for. What it holds cannot be changed: each reading is a copy | Whoever holds one knows that a key of that seal sealed this content, and as what. That is the core's key when the seal is the core's: code in the module that makes a `Seal` with a key of its own can open what it sealed by hand. No type closes that inside one module; it has to be written on purpose |
+| `Session` | To begin: from a `CheckedToken` of a sign-in. To go on: from a `CheckedToken` of that session's re-check. Either only while that token lasts. From a cookie: out of a `Seal.Opened` that was sealed as a session, and nothing but a `Session` is ever sealed as one, only for an address of its own tenant | The tenant in a session is the tenant of the address that was signed in at. No session is read from bytes that did not come out of a seal |
+
+**The rules for a token**, in the order in which they are checked. Each refusal has a reason of its
+own (`TokenAnswer.Why`), for the security log and never for the browser, and each rule has a test
+that fails when the rule is removed.
+
+1. It is written as a signed token: three parts, each in the one exact form of base64url (no
+   padding, no other characters, no loose bits), at most 16 KiB, with a header that is one JSON
+   object in UTF-8 and names no extension that a reader must understand (`crit`). JSON in UTF-16
+   or UTF-32, or after a byte-order mark, is refused here and wherever the check reads JSON.
+2. Its algorithm is on the core's list, which holds RS256 alone. "No signature" in any spelling, a
+   shared secret (HS256 and the like) and every other algorithm are refused. The algorithm that
+   checks the signature is written in the code for each name on the list; it is never taken from
+   the token.
+3. The key list at hand was read from the instance of the address.
+4. That list holds a key of the name that the token gives. A key, or the address of a key, written
+   into the token itself is never read.
+5. That key signed exactly these characters.
+6. Only now is the content read: one JSON object in UTF-8, with each name once.
+7. Its issuer is the instance of the address, character for character.
+8. It lists the core's application as an audience. If it says for which application it was issued
+   (`azp`), that is the core's; and a token that lists several audiences must say so. Zitadel lists
+   the application and its project, and names the application.
+9. At the callback, it carries the nonce that the core sent. At a re-check, the session belongs to
+   the tenant of the address and is not over, and the token is for the same account and the same
+   session of the instance as the session. Zitadel repeats the nonce in the tokens of a re-check,
+   but the cookie does not keep it.
+10. It is in date: not expired, not issued in the future, not marked as valid only later, each with
+    one minute allowed between clocks. A token that does not say is not in date.
+11. It shows that two factors were checked ([decision 7](#decisions)): Zitadel lists what it
+    checked (`amr`) and marks a sign-in with a passkey, or with two of password, authenticator app,
+    security key and recovery code, as `mfa`. This rule is not in the design above; it was added
+    for what step 4 found, [below](#found-in-step-4-who-enforces-the-second-factor). What it lets
+    through and what it refuses, from the second review and Zitadel's code (`internal/api/oidc/amr.go`
+    at v4.21.0), not yet tried:
+    - A sign-in through a customer's own corporate sign-in, if an instance is ever set up to send
+      people there, is refused unless the person also gives a second factor at Zitadel. Zitadel
+      counts it as one factor and writes nothing for it into `amr`.
+    - "Two factors" is Zitadel's count of methods, not of kinds. Two one-time codes with no
+      password, such as an authenticator code and a code sent by email, count as two
+      (`["otp", "mfa"]`). A recovery code is one more one-time code.
+    - A passkey counts as two factors by itself; a security key alone counts as one. None of these,
+      nor a new user's first sign-in, has been seen in a real token. They belong in the browser
+      tests of steps 5 and 6.
+12. It names an account (`sub`) and the instance's session (`sid`), which signing out must end.
+
+**What a checked token is good for.** A token that passed the check begins a session, or keeps one
+going, while it lasts: until its end and the minute allowed between clocks. After that the token is
+refused by `Session.begin` and gives no next session at `Session.rechecked`. One answer of the
+instance keeps a session going once, at the time it was given; it is not kept and used again later.
+
+**The key list of an instance** keeps only a key that can sign such a token: an RSA key of 2048 to
+8192 bits, with a name, meant for signing, and for RS256 or for no algorithm in particular. Any
+other key is left out, so a token signed with it finds no key. A list that is not a key list, holds
+no such key, names two keys alike or is longer than 64 KiB is refused as a whole.
+
+**The sealed cookie.**
+
+- *Sealing* is AES-256 in GCM mode, the JDK's own, with a fresh random nonce for each seal. What a
+  seal is for and the address it was made at are signed with the content without being part of it.
+  A cookie that was altered or cut short, sealed with a key that is no longer accepted, made for
+  another address, or sealed for another purpose does not open, and nothing tells these apart.
+  A session is sealed only for an address of its own tenant: the seal takes the address as the
+  `InstanceOfAddress` that the catalogue led to, never as text, and refuses one of another tenant.
+- *Two keys* are accepted, and one of them seals. To change the key, every copy of the core is
+  first told to accept the new key as well, then to seal with it while still accepting the old one;
+  a shift later the old one is dropped.
+- *Opening trusts no one to have kept the rules when sealing.* What opens must hold, in UTF-8 JSON,
+  exactly the members of a session, a tenant ID, and times that a session has: re-checked between
+  its making and its end, and an end at most 12 hours after its making. Otherwise it is refused,
+  which only a holder of a session key can bring about.
+- *A session is over* at its end, or 30 minutes after its last re-check. A session in use is
+  re-checked every 5 minutes, so one that has gone 30 minutes without has not been used. The core
+  ends it without asking the instance. A session that is over stays over: it is not re-checked,
+  and a re-check whose answer comes after the end gives no next session.
+- *A session dated ahead of the clock is not opened.* If its last re-check lies more than a minute
+  in the future, a copy of the core with a wrong clock sealed it, or a holder of a session key
+  did. Such a session would outlast both limits. It has a reason of its own (`DATED_AHEAD`), worth
+  an alarm. A re-check never moves a session's last re-check backwards.
+- *The cookie* is `__Host-nitasi-session`, with `Path=/; HttpOnly; SameSite=Strict; Secure` and
+  never a `Domain`. A browser sends such a cookie only to the very address that set it, over HTTPS,
+  and lets no other address set one of that name. Where the tenants' addresses are plain HTTP, which
+  is a developer machine and the pipeline, it is `nitasi-session` without `Secure`. A request that
+  carries two session cookies is refused.
+- *The address* that a cookie must have been sealed for is the request's own host, read with the
+  same code that finds the tenant (`TenantFromAddress.addressOf`).
+
+**Choices made while building**, which the owner may change:
+
+- The list of algorithms holds RS256 alone, which is what Zitadel signs with unless an instance's
+  keys are changed. The setup command never changes them. If Zitadel's default changed, sign-in
+  would stop until the list grew.
+- A session is bound to the one address it was made at, so a tenant's Nitasi address and its own
+  domain have separate sessions: a person signed in at one signs in again at the other.
+- A token that names no session of the instance is refused, at the callback and at a re-check.
+- The 12 hours and the 30 minutes come from the same constants as the lifetimes that the setup
+  command gives each instance (`SignInInstances`), so the two cannot drift apart.
+- `SameSite=Strict`. The sign-in address is in the same site as the address ([decision 2](#decisions)),
+  so the way back from the sign-in pages still carries the cookie.
+- A token must show two factors (rule 11), because Zitadel's token endpoint does not insist on a
+  second factor by itself. This one adds to the approved design. Asked whether to keep it, the
+  owner left the choice to the builder on 2 December 2026, and it stays: it is one rule, and without
+  it [decision 7](#decisions) rests on the sign-in pages alone.
+
+**Tried against a real Zitadel, by hand.** Real sign-ins at the local Zitadel 4.21 were put through
+the check on 2 December 2026, with the Session API in place of a browser. They are not tests in the
+repository, because every test of this step runs without a network; the tests against a real
+Zitadel belong to steps 5 and 6. The token of a sign-in with a password and an authenticator code
+passed, and so did the token of its re-check, which repeats the nonce and the instance's session.
+Zitadel's access token, which is signed with the same key, is refused as the token of a sign-in. A
+session with Zitadel's real refresh token (310 characters, replaced at every re-check) is about 700
+characters sealed, far below what a cookie holds.
+
+#### Found in step 4: who enforces the second factor
+
+Zitadel's sign-in pages ask for the password and the second factor. Zitadel's token endpoint does
+not check that they did. The pages prove themselves to Zitadel with a System API key of their own
+(`login-client`), and with that key the local Zitadel 4.21 did all of this:
+
+| What was asked, with the sign-in pages' key | What Zitadel did | What the token says was checked (`amr`) |
+| --- | --- | --- |
+| A sign-in for an account, with no password at all | Issued a token | Nothing |
+| The password alone, in an instance that requires a second factor | Issued a token | `pwd` |
+| An authenticator code alone | Issued a token | `otp` |
+| The password and an authenticator code | Issued a token | `pwd`, `otp`, `mfa` |
+| To set up an authenticator app for an account, without that account's owner | Did it | |
+
+So the second factor of [decision 7](#decisions) is enforced by the sign-in pages alone, and step 8
+makes our own copy of those pages. Rule 11 puts a second line in the core: a fault in the pages, or
+in our copy, that lets a person in with one factor or none is refused by the check. It does not
+stop someone who holds the pages' key, who can set up a factor of their own; that is
+[known limit 11](#known-limits).
+
+#### Reviewed by fresh sessions
+
+Two sessions that did not write this step reviewed it on 2 December 2026, as the design asks, and
+one of them looked again at the answers. Neither found a way for a token, a key list or a cookie of
+one tenant to count at another tenant's address. What they found was put right in the same pull
+request:
+
+- A session could be read from any bytes, and anything could be sealed as one. Now a session is
+  read only out of a `Seal.Opened`, only a `Session` is sealed as one, and only for an address of
+  its own tenant. What a `Seal.Opened` holds can no longer be changed after the opening.
+- A session dated in the future opened and outlived both limits.
+- A session that was over could be re-checked back to life, and a re-check at the 12-hour end
+  failed instead of answering.
+- A `CheckedToken` did not say which check it had passed, and could be used at any time after it
+  ended: a re-check's token kept a session going long after, and a sign-in's token began one hours
+  later.
+- JSON in UTF-16 or UTF-32 was read as well as UTF-8, while the code said that each thing is read
+  one way only. Now only UTF-8 is read.
+- Three rules had no test: a token that names no key, a date too large for any clock (which
+  stopped the check with an error), and `amr` written as an object instead of a list.
+
+The rest is in the list below.
+
+#### Points for step 5
+
+This step does not settle these. Step 5 must, and its pull request should say how.
+
+1. **Other tenants' addresses are the same site.** Every tenant's address under the Nitasi domain
+   is in the same site as every other, so `SameSite=Strict` does not stop a page at one tenant's
+   address from sending a request to another's with that other's cookie. The pages there are all
+   Nitasi's own, but a request that changes anything should still be checked for where it comes
+   from (its `Origin`).
+2. **The issuer follows the host.** Zitadel names an instance's issuer after the host that the
+   request came in on. Inside the cell the core must reach Zitadel so that this is the sign-in
+   address, port included, or the issuer will not match.
+3. **A sign-in comes back with nothing asked** (from both reviews; read in Zitadel's code, not yet
+   tried). Step 3 lets Zitadel's own session count a password and a second factor as checked for
+   12 hours. Zitadel's sign-in pages at v4.21.0, the version in use and the base of our copy, send a
+   sign-in request that asks for nothing in particular (no `prompt`) to a session that the browser
+   already has, and straight back to the callback, with no page shown
+   (`apps/login/src/lib/server/flow-initiation.ts`, `handleOIDCFlowInitiation`). On a shared ward
+   workstation the next person would then be signed in as the nurse who left, and the core's 30
+   minutes would mean little. Asking Zitadel to sign the person in afresh (`prompt=login`) does not
+   hold by itself: it travels through the browser, and whoever is at the keyboard can take it out
+   of the address. What holds is a rule in the check on when the person last proved who they are
+   (`auth_time`), which the check does not read today. **So step 5 changes the check**
+   (`CheckedToken.atCallback`), and its reviewer should know that. How recent a proof must be is
+   the owner's decision. Shorter lifetimes in the instance help, and close nothing alone. To try:
+   sign in at the local Zitadel, start a second sign-in in the same browser, and see whether
+   anything is asked.
+4. **A re-check takes any token of the session that is in date** (from the review), even the token
+   of the sign-in itself for the five minutes that it lasts, and nothing marks a token as the
+   token of a sign-in rather than another token of the same instance. Zitadel's access token is
+   refused today for what it lacks (for whom it was issued, the factors that were checked, the
+   instance's session), not because it says what it is. Step 5 gets
+   the token straight from the instance, so nobody else can choose it; it should still ask for a
+   token issued just now (`iat`), and decide this together with what two requests do that both
+   find a re-check due.
+5. **One key seals two kinds of cookie** (from the review). The 2^32 seals of a session key count
+   every seal, and the cookie of a sign-in under way is sealed as often as a stranger asks for
+   `/api/sign-in/start`. Step 5 must limit that rate, or give that purpose a key of its own.
+6. **Where the catalogue comes from.** `InstanceOfAddress.of` takes any reading of the catalogue
+   and any address as text. The reading has a public constructor, which the tests of P1-01 use, so
+   closing it means changing the routing's code and its tests; that was left out of this step.
+   Step 5 passes the routing's own reading and the request's own address
+   (`TenantFromAddress.addressOf`), and nothing else.
 
 ## Session life
 
@@ -400,6 +618,14 @@ yet be changed after setup, except through Zitadel's own console, which customer
     instance answers, then uses the older System API call, which refuses an instance it does not
     know and whose domains are freed with the instance. Zitadel's searches lag the same way, which
     the tests allow for.
+11. **The sign-in pages' key can sign anyone in** (found in step 4,
+    [above](#found-in-step-4-who-enforces-the-second-factor)). Zitadel trusts its sign-in pages to
+    have asked for the password and the second factor. Whoever holds the key with which the pages
+    prove themselves (`login-client`) can have a token issued for any account of any tenant, and
+    can set up a second factor for it. The core's check asks every token to show two factors, which
+    catches a fault in the pages but not a holder of that key. The key is kept in the secrets store
+    (P1-30) and held by the sign-in pages alone; the hosting (P1-29) must keep Zitadel's Session
+    and User APIs away from everything but those pages.
 
 ## How far it scales and what it costs to replace
 
@@ -407,7 +633,7 @@ yet be changed after setup, except through Zitadel's own console, which customer
 | --- | --- | --- |
 | Zitadel | Instances are rows in one installation, not processes: a new tenant adds no memory. Zitadel's sizing: about 512 MB and under one core per copy, and for its database about one core per 100 requests a second, with 4 cores for the peaks of password checks. Staff sign in a few times a shift, and the re-check is one request per person every 5 minutes, so a cell of a few thousand staff is far below that. Zitadel documents no limit on the number of instances; to be measured (P1-28) | Medium: weeks. The core speaks only standard OpenID Connect. Zitadel's own parts are the setup command's calls and our copy of the sign-in pages. Accounts would move by a new sign-up of each user, because second factors cannot be copied |
 | Our copy of the sign-in pages | The release's own stateless server with a patch that changes what it draws, not how much it serves: more copies are added behind the gateway, about 512 MB and under one core each (Zitadel's sizing). An extra image to build and scan: about 4 minutes uncached, needing GitHub and npm | Low: days. Drop the patch if Zitadel takes it ([sign-in-pages/README.md](../sign-in-pages/README.md)); replacing the pages themselves means writing the sign-in flows (decision 4) |
-| Sealed cookie sessions | No store, so nothing to scale: any copy of the core opens any cookie. A cookie is limited to about 4 KB, enough for what it holds | Low: days. A store can be put behind `SignInCheck` without changing the rest |
+| Sealed cookie sessions | No store, so nothing to scale: any copy of the core opens any cookie. A cookie is limited to about 4 KB, enough for what it holds: a session is about 700 characters sealed. One session key should seal no more than 2^32 cookies, which is NIST's limit for AES-GCM with random nonces (SP 800-38D). A session is sealed again every 5 minutes of use, so 5,000 staff at work around the clock reach that in about eight years; the key is changed far more often. The cookie of a sign-in under way will count against the same key unless step 5 gives it its own ([point 5 for step 5](#points-for-step-5)). No new technology: the JDK's own cipher and signature check, and the JSON reader that Spring Boot brings | Low: days. A store can be put behind `SignInCheck` without changing the rest |
 
 ## Tests that prove it
 
