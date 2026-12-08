@@ -36,8 +36,12 @@ reached by name, never as `localhost`:
 - `create-tenant` reaches Zitadel past the proxy, at `localhost:8181` (`zitadel:8080` from the dev
   container), as it would inside the cell. `-Plocal` gives it these settings
   ([sign-in.md](sign-in.md#setting-up-a-tenant-as-built-step-3)).
-- From inside the dev container the sign-in addresses do not lead to the proxy yet. How the core
-  reaches Zitadel is settled with sign-in at the core (P1-02 step 5).
+- The core reaches Zitadel the same way, inside the cell, at `NITASI_ZITADEL_API_URL`, naming
+  each instance by its sign-in address in Zitadel's own headers
+  ([sign-in.md](sign-in.md#reaching-zitadel)). Only a browser goes through the proxy.
+- The core seals sessions with a local-only key that `zitadel-keys` makes into
+  `local/generated/core-secrets/NITASI_SESSION_KEY`, which the `local` profile reads. On a machine
+  set up before P1-02 step 5, run `docker compose up zitadel-keys` once to make it.
 - Zitadel's master key in `compose.yaml` is a local-only value, agreed by the owner on
   2 December 2026. It cannot be changed once Zitadel has started with it. To start again from
   nothing, `docker compose down -v` deletes Zitadel's data along with the rest.
@@ -139,7 +143,12 @@ keeps the password, so note it; `docker compose down -v` starts everything again
 Zitadel must be running. A tenant that exists is left alone, so the task can be run again; one made before
 instances were made gets its instance.
 A real customer is created with `create-tenant` ([tenancy.md](tenancy.md#creating-a-tenant-step-8)).
-Until sign-in exists (P1-02), every address answers its sign-in page and nothing else.
+Every address answers its sign-in page and the paths of signing in, and everything else only to a
+session that the core sealed after a sign-in at the tenant's own instance (P1-02 step 5). To sign
+in on this machine, run the core with `bootRun` and open
+`http://demo-clinic-a.nitasi.localhost:8080/api/sign-in/start`; the first administrator's made-up
+password is in `local/generated/dev-admin-passwords.tsv`. Until the web app's sign-in journey
+exists (P1-02 step 7), the core then sends the browser to `/`, where nothing is served yet.
 
 ### The core and its databases
 
@@ -158,6 +167,8 @@ tests:
 | `NITASI_CATALOGUE_DB_URL`, `_USER`, `_PASSWORD` | The catalogue and the core's login to it, which can only read. The address is plain: nothing may follow the database name. Passwords are read as they are written |
 | `NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER`, `_PASSWORD`, and the same for `NITASI_DEDICATED_01` | The core's login to each tenant database. `local/core/nitasi_shared_01` is the credential name that the catalogue holds |
 | `NITASI_DB_SSL_MODE` | PostgreSQL's `sslmode` for every connection. `disable` here, because the local databases have no certificate. Without it the core demands `verify-full` |
+| `NITASI_ZITADEL_API_URL`, `NITASI_SIGN_IN_ORIGIN`, `NITASI_TENANT_ORIGIN`, `NITASI_SIGN_IN_KEYS_DIR` | How the core reaches each tenant's instance and where its key for it is ([sign-in.md](sign-in.md#the-session-key-and-the-other-settings)) |
+| `NITASI_SESSION_KEY` | The key that seals sessions. Read from `local/generated/core-secrets` by the `local` profile; made up for each run by the tests |
 
 The core serves tenants on port 8080 and its health on port 8081, which the gateway never
 exposes. On port 8080 every request is checked for its address (docs/tenancy.md, "Finding the

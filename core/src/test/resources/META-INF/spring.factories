@@ -1,0 +1,2 @@
+# Test-only: every core that a test starts seals sessions with a session key made up for the run.
+org.springframework.boot.EnvironmentPostProcessor=sa.nitasi.core.TestSessionKey

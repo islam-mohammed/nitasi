@@ -59,6 +59,20 @@ internal sealed interface TokenAnswer {
         /** It has expired, is not valid yet, was issued in the future, or does not say. */
         NOT_IN_DATE,
 
+        /**
+         * It was issued before the core asked for it: at the callback, before this browser's sign-in
+         * began; at a re-check, before the core sent the session's refresh token. A token kept from
+         * earlier, even one of the same session that is still in date, is not an answer to this question.
+         */
+        ISSUED_BEFORE_ASKED,
+
+        /**
+         * At the callback: it does not show that the person proved who they are after this browser's
+         * sign-in began. The time of the proof (`auth_time`) is missing, earlier, or in the future. A
+         * session that the instance still holds in the browser does not sign anyone in by itself.
+         */
+        NOT_PROVED_NOW,
+
         /** It does not show that two factors were checked: a passkey, or a password and a second factor. */
         NO_SECOND_FACTOR,
 
@@ -130,11 +144,15 @@ internal class CheckedToken private constructor(
         /**
          * At the callback of a sign-in at the address of [instance]: [token] is the ID token that
          * the instance answered for the one-time code, [keys] its key list, and [nonce] what the
-         * core sent with this browser's sign-in and kept in its sealed cookie.
+         * core sent with this browser's sign-in and kept in its sealed cookie, with the moment
+         * [began] at which the core sent the browser to sign in. The token must have been issued
+         * since then, and the person must have proved who they are since then (`auth_time`): a
+         * session that the instance still holds in the browser signs no one in by itself.
          */
-        fun atCallback(token: String, instance: InstanceOfAddress, keys: InstanceKeys, nonce: String, now: Instant): TokenAnswer {
+        fun atCallback(token: String, instance: InstanceOfAddress, keys: InstanceKeys, nonce: String, began: Instant, now: Instant): TokenAnswer {
             require(nonce.isNotEmpty()) { "The core sends a nonce with every sign-in" }
-            return check(Check.CALLBACK, token, instance, keys, now) { claims ->
+            require(!began.isAfter(now)) { "A sign-in comes back after it began" }
+            return check(Check.CALLBACK, token, instance, keys, askedAt = began, provedSince = began, now) { claims ->
                 val carried = claims.text("nonce")
                 if (carried == null || !MessageDigest.isEqual(carried.toByteArray(Charsets.UTF_8), nonce.toByteArray(Charsets.UTF_8))) TokenAnswer.Why.WRONG_NONCE else null
             }
@@ -145,11 +163,14 @@ internal class CheckedToken private constructor(
          * the instance answered for the session's refresh token. The same rules, except that
          * where a new sign-in must carry the nonce, this must be for the same account and the same
          * session of the instance. A session that is over at [now] is not re-checked at all.
+         * [askedAt] is when the core sent the refresh token: the token must have been issued since,
+         * so that it is the instance's answer now, and not a token of the session kept from before.
          */
-        fun atRecheck(token: String, instance: InstanceOfAddress, keys: InstanceKeys, session: Session, now: Instant): TokenAnswer {
+        fun atRecheck(token: String, instance: InstanceOfAddress, keys: InstanceKeys, session: Session, askedAt: Instant, now: Instant): TokenAnswer {
+            require(!askedAt.isAfter(now)) { "The instance answers after it was asked" }
             if (session.tenant != instance.tenant) return TokenAnswer.Refused(TokenAnswer.Why.ANOTHER_TENANT)
             if (session.isOver(now)) return TokenAnswer.Refused(TokenAnswer.Why.SESSION_OVER)
-            return check(Check.RECHECK, token, instance, keys, now) { claims ->
+            return check(Check.RECHECK, token, instance, keys, askedAt, provedSince = null, now) { claims ->
                 when {
                     claims.text("sub") != session.account -> TokenAnswer.Why.ANOTHER_ACCOUNT
                     claims.text("sid") != session.instanceSession -> TokenAnswer.Why.ANOTHER_SESSION
@@ -158,7 +179,16 @@ internal class CheckedToken private constructor(
             }
         }
 
-        private fun check(which: Check, token: String, instance: InstanceOfAddress, keys: InstanceKeys, now: Instant, proof: (JsonNode) -> TokenAnswer.Why?): TokenAnswer {
+        private fun check(
+            which: Check,
+            token: String,
+            instance: InstanceOfAddress,
+            keys: InstanceKeys,
+            askedAt: Instant,
+            provedSince: Instant?,
+            now: Instant,
+            proof: (JsonNode) -> TokenAnswer.Why?,
+        ): TokenAnswer {
             fun refused(why: TokenAnswer.Why) = TokenAnswer.Refused(why)
 
             // Three parts, each written in the one way that RFC 7515 allows.
@@ -197,6 +227,20 @@ internal class CheckedToken private constructor(
             if (claims.has("nbf")) {
                 val notBefore = claims.moment("nbf") ?: return refused(TokenAnswer.Why.NOT_IN_DATE)
                 if (notBefore.isAfter(now.plus(CLOCK_DIFFERENCE))) return refused(TokenAnswer.Why.NOT_IN_DATE)
+            }
+
+            // An answer to the question the core asked just now, not a token of the same session
+            // kept from earlier, which would still be in date for its few minutes (found in the
+            // review of step 4). The core takes the token straight from the instance, so this
+            // guards against a mistake in the core's own code more than against a stranger.
+            if (issuedAt.isBefore(askedAt.minus(CLOCK_DIFFERENCE))) return refused(TokenAnswer.Why.ISSUED_BEFORE_ASKED)
+
+            // Zitadel's sign-in pages send a browser that still has a session of the instance
+            // straight back, with nothing asked (found in the review of step 4). Asking for a new
+            // sign-in (`prompt=login`) travels through the browser, which can drop it; this does not.
+            if (provedSince != null) {
+                val proved = claims.moment("auth_time") ?: return refused(TokenAnswer.Why.NOT_PROVED_NOW)
+                if (proved.isBefore(provedSince.minus(CLOCK_DIFFERENCE)) || proved.isAfter(now.plus(CLOCK_DIFFERENCE))) return refused(TokenAnswer.Why.NOT_PROVED_NOW)
             }
 
             // Zitadel's sign-in pages ask for the second factor; its token endpoint does not insist

@@ -1,0 +1,372 @@
+package sa.nitasi.core.tenancy.signin
+
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import sa.nitasi.core.SyntheticTenant
+import sa.nitasi.core.TwoTenantCell
+import sa.nitasi.core.tenancy.routing.TenantRouting
+import sa.nitasi.core.tenancy.web.RawHttp
+import sa.nitasi.core.tenancy.web.TEST_ENDPOINT_PROFILE
+import sa.nitasi.core.tenancy.web.TenantFromAddress
+import sa.nitasi.migrate.TestSignIn
+import java.net.URI
+import java.net.URLDecoder
+import java.time.Clock
+import java.time.Instant
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+
+/**
+ * Sign-in and sign-out at the core, against the real Zitadel of the developer machine or the
+ * pipeline (docs/sign-in.md, "Tests that prove it", step 5). The core runs as it is built, with no
+ * stand-in for sign-in: the only way to its tenants' data is a session that it sealed after a
+ * sign-in at the tenant's own instance. The test does what a browser and Zitadel's sign-in pages do
+ * ([BrowserAt], [SignInPagesInTests]).
+ *
+ * Where a test needs a session as it would be minutes or hours later, it seals one by hand with the
+ * cell's session key ([sealedByHand]), with the real refresh token in it, so that the instance is
+ * asked as it would be then.
+ */
+@Tag("integration")
+@ActiveProfiles(TEST_ENDPOINT_PROFILE)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["nitasi.tenancy.catalogue-refresh=1h"])
+internal class SignInAtTheCoreIT(
+    @Autowired private val routing: TenantRouting,
+    @Value("\${local.server.port}") private val port: Int,
+) {
+
+    companion object {
+        private val cell = TwoTenantCell("signin")
+        private val pages = SignInPagesInTests()
+
+        @JvmStatic
+        @DynamicPropertySource
+        fun pointTheCoreAtTheCell(registry: DynamicPropertyRegistry) {
+            cell.create()
+            cell.pointTheCoreAt(registry)
+        }
+
+        @JvmStatic
+        @AfterAll
+        fun removeCell() = cell.remove()
+
+        private const val WHO = "/api/test/who-signed-in"
+    }
+
+    private val sessionCookie get() = SessionCookie(cell.tenantOrigin.secure).name
+    private val underWayCookie get() = UnderWayCookie(cell.tenantOrigin.secure).name
+    private val signInOrigin = TestSignIn.settings().signInOrigin
+
+    private fun browserAt(tenant: SyntheticTenant) = BrowserAt(port, tenant.address, cell.tenantOrigin.of(tenant.address))
+
+    private fun query(uri: URI): Map<String, String> =
+        uri.rawQuery.split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) }
+
+    /** The start of a sign-in in [browser]: where the core sends it. */
+    private fun start(browser: BrowserAt): URI {
+        val answer = browser.get(TenantFromAddress.START_PATH)
+        assertThat(answer.status).describedAs("the start of a sign-in: %s", answer).isEqualTo(303)
+        return URI(answer.header("location")!!)
+    }
+
+    /** A whole sign-in in [browser] as [tenant]'s first administrator, with [session] of the instance (by default, one that checked them just now). */
+    private fun signIn(browser: BrowserAt, tenant: SyntheticTenant, session: InstanceSession = pages.checkedSession(tenant)): RawHttp.Response {
+        val authRequest = pages.authorize(start(browser).toString())
+        return browser.get(pathOf(pages.finish(tenant, authRequest, session)))
+    }
+
+    private fun signedIn(tenant: SyntheticTenant): BrowserAt = browserAt(tenant).also { browser ->
+        val back = signIn(browser, tenant)
+        assertThat(back.status).describedAs("the callback: %s", back).isEqualTo(303)
+        assertThat(back.header("location")).isEqualTo("/")
+        assertThat(browser.cookies).containsOnlyKeys(sessionCookie)
+    }
+
+    /** The session that [browser] holds, opened with the cell's session key. */
+    private fun sessionIn(browser: BrowserAt): Session {
+        val opened = Seal(SessionKeys.of(cell.sessionKey)).open(Seal.Purpose.SESSION, browser.address, browser.cookies.getValue(sessionCookie))
+        return Session.read(opened!!)!!
+    }
+
+    /** [session] as it would be if it had been made [made] seconds ago and last re-checked [rechecked] seconds ago, sealed into [browser]'s cookie. */
+    private fun asIfEarlier(browser: BrowserAt, session: Session, made: Long, rechecked: Long) {
+        val now = Instant.now().epochSecond
+        @Suppress("UNCHECKED_CAST")
+        val written = json.readValue(session.write(), LinkedHashMap::class.java) as LinkedHashMap<String, Any>
+        written["made"] = now - made
+        written["rechecked"] = now - rechecked
+        written["ends"] = now - made + Session.LONGEST.seconds
+        browser.cookies[sessionCookie] = sealedByHand(cell.sessionKey, "session", browser.address, json.writeValueAsBytes(written))
+    }
+
+    private fun assertSignInRequired(answer: RawHttp.Response) {
+        assertThat(answer.status).describedAs("%s", answer).isEqualTo(401)
+        assertThat(answer.body).isEqualTo("""{"error":"sign_in_required"}""")
+    }
+
+    @Test
+    fun `each tenant's staff sign in at the tenant's own instance, and its modules see the tenant and the account`() {
+        listOf(cell.clinicA, cell.clinicB, cell.hospital).forEach { tenant ->
+            val browser = browserAt(tenant)
+            val startAnswer = browser.get(TenantFromAddress.START_PATH)
+            assertThat(startAnswer.status).isEqualTo(303)
+            assertThat(startAnswer.header("cache-control")).isEqualTo("no-store")
+
+            // Sent to the tenant's own instance, by the sign-in address that the catalogue keeps for this address.
+            val location = URI(startAnswer.header("location")!!)
+            assertThat("${location.scheme}://${location.rawAuthority}").isEqualTo(signInOrigin.of(pages.signInHostOf(tenant)))
+            assertThat(location.rawPath).isEqualTo("/oauth/v2/authorize")
+            val asked = query(location)
+            assertThat(asked).containsEntry("client_id", tenant.signIn!!.clientId)
+                .containsEntry("redirect_uri", cell.tenantOrigin.of(tenant.address) + TenantFromAddress.CALLBACK_PATH)
+                .containsEntry("response_type", "code").containsEntry("scope", "openid offline_access")
+                .containsEntry("code_challenge_method", "S256").containsEntry("prompt", "login")
+            assertThat(asked["state"]).hasSize(43)
+            assertThat(asked["nonce"]).hasSize(43).isNotEqualTo(asked["state"])
+            assertThat(asked["code_challenge"]).hasSize(43)
+            // What the callback needs is kept sealed in the browser, and nowhere else.
+            assertThat(startAnswer.headers["set-cookie"]).singleElement().satisfies({ line ->
+                assertThat(line).startsWith("$underWayCookie=").endsWith("; Max-Age=600; Path=/; HttpOnly; SameSite=Strict").doesNotContain("Domain")
+            })
+            assertThat(browser.cookies.getValue(underWayCookie)).doesNotContain(asked["state"]).doesNotContain(asked["nonce"])
+
+            val back = browser.get(pathOf(pages.finish(tenant, pages.authorize(location.toString()), pages.checkedSession(tenant))))
+            assertThat(back.status).describedAs("%s", back).isEqualTo(303)
+            assertThat(back.header("location")).isEqualTo("/")
+            assertThat(back.headers["set-cookie"]).containsExactlyInAnyOrder(
+                "$underWayCookie=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict",
+                "$sessionCookie=${browser.cookies[sessionCookie]}; Max-Age=1800; Path=/; HttpOnly; SameSite=Strict",
+            )
+
+            val who = browser.get(WHO)
+            assertThat(who.status).describedAs("%s", who).isEqualTo(200)
+            assertThat(who.body).isEqualTo("tenant=${tenant.id};account=${tenant.signIn!!.firstAdminId}")
+            assertThat(sessionIn(browser).tenant).isEqualTo(tenant.id)
+        }
+    }
+
+    @Test
+    fun `a session is refused at another tenant's address, and so is a code of another tenant's instance`() {
+        val atA = signedIn(cell.clinicA)
+        assertThat(atA.get(WHO).status).isEqualTo(200)
+
+        listOf(cell.clinicB, cell.hospital).forEach { other ->
+            val carried = browserAt(other).apply { cookies.putAll(atA.cookies) }
+            val answer = carried.get(WHO)
+            assertSignInRequired(answer)
+            assertThat(answer.headers["set-cookie"]).containsExactly("$sessionCookie=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")
+        }
+
+        // Clinic B's browser has a sign-in under way. A code that clinic A's instance gave is sent to
+        // clinic B's callback with clinic B's own state: the core asks clinic B's instance, which
+        // never gave that code.
+        val atB = browserAt(cell.clinicB)
+        val stateOfB = query(start(atB))["state"]!!
+        val ofA = pages.finish(cell.clinicA, pages.authorize(start(browserAt(cell.clinicA)).toString()), pages.checkedSession(cell.clinicA))
+        val codeOfA = query(ofA)["code"]!!
+        val answer = atB.get("${TenantFromAddress.CALLBACK_PATH}?code=$codeOfA&state=$stateOfB")
+        assertThat(answer.status).isEqualTo(303)
+        assertThat(answer.header("location")).isEqualTo("/?sign-in=failed")
+        assertThat(atB.cookies).isEmpty()
+        assertSignInRequired(atB.get(WHO))
+    }
+
+    @Test
+    fun `the re-check moves a session on after five minutes, and requests that find it due at once all go on`() {
+        val browser = signedIn(cell.hospital)
+        val before = sessionIn(browser)
+        // Still within the five minutes: no re-check, no new cookie.
+        asIfEarlier(browser, before, made = 240, rechecked = 240)
+        assertThat(browser.get(WHO).headers["set-cookie"]).isNull()
+
+        asIfEarlier(browser, before, made = 301, rechecked = 301)
+        val cookie = "Cookie: $sessionCookie=${browser.cookies[sessionCookie]}"
+        val asked = Instant.now()
+        val pool = Executors.newFixedThreadPool(4)
+        val answers = try {
+            pool.invokeAll(List(4) { Callable { RawHttp.get(port, browser.address, WHO, cookie) } }).map { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+        answers.forEach { answer ->
+            assertThat(answer.status).describedAs("%s", answer).isEqualTo(200)
+            assertThat(answer.body).isEqualTo("tenant=${cell.hospital.id};account=${before.account}")
+        }
+        val next = answers.map { answer ->
+            val line = answer.headers["set-cookie"]!!.single()
+            Session.read(Seal(SessionKeys.of(cell.sessionKey)).open(Seal.Purpose.SESSION, browser.address, line.substringAfter("=").substringBefore(";"))!!)!!
+        }
+        // One re-check for all four: the instance's new refresh token, the same in each.
+        assertThat(next.map { it.refreshToken }.toSet()).singleElement().isNotEqualTo(before.refreshToken)
+        assertThat(next.first().recheckedAt).isAfterOrEqualTo(asked.minusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+        assertThat(next.first().instanceSession).isEqualTo(before.instanceSession)
+
+        // A request that left the browser with the old cookie before the new one arrived goes on too.
+        val late = RawHttp.get(port, browser.address, WHO, cookie)
+        assertThat(late.status).isEqualTo(200)
+        assertThat(late.headers["set-cookie"]).singleElement().asString().startsWith("$sessionCookie=")
+    }
+
+    @Test
+    fun `a session ends at its re-check once the account is deactivated at the instance`() {
+        val browser = signedIn(cell.clinicB)
+        val session = sessionIn(browser)
+        pages.deactivate(cell.clinicB)
+        try {
+            // Until the re-check is due, the session goes on (known limit 4).
+            assertThat(browser.get(WHO).status).isEqualTo(200)
+            asIfEarlier(browser, session, made = 301, rechecked = 301)
+            assertSignInRequired(browser.get(WHO))
+            assertThat(browser.cookies).isEmpty()
+        } finally {
+            pages.reactivate(cell.clinicB)
+        }
+    }
+
+    @Test
+    fun `signing out ends the session at the core and at the instance`() {
+        val browser = signedIn(cell.clinicA)
+        val session = sessionIn(browser)
+        assertThat(pages.sessionExists(cell.clinicA, session.instanceSession)).isTrue()
+        val copy = browserAt(cell.clinicA).apply { cookies.putAll(browser.cookies) }
+
+        // Only a page of the address itself can sign its person out.
+        assertThat(browser.post(TenantFromAddress.SIGN_OUT_PATH, from = null).status).isEqualTo(403)
+        assertThat(browser.post(TenantFromAddress.SIGN_OUT_PATH, from = cell.tenantOrigin.of(cell.clinicB.address)).status).isEqualTo(403)
+        assertThat(browser.cookies).containsOnlyKeys(sessionCookie)
+
+        val out = browser.post(TenantFromAddress.SIGN_OUT_PATH)
+        assertThat(out.status).isEqualTo(204)
+        assertThat(out.headers["set-cookie"]).containsExactly("$sessionCookie=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")
+        assertThat(browser.cookies).isEmpty()
+        assertSignInRequired(browser.get(WHO))
+
+        // The instance's own session is gone, so its sign-in pages would ask again.
+        assertThat(pages.sessionExists(cell.clinicA, session.instanceSession)).isFalse()
+        // And its refresh token is withdrawn, which ending that session does not do (found in step 5).
+        val instance = InstanceOfAddress.of(routing.catalogue.snapshot!!, cell.clinicA.address, signInOrigin)!!
+        val calls = ZitadelInstanceCalls(TestSignIn.settings().apiUrl, cell.tenantOrigin, ApplicationKeys(cell.signInKeys), Clock.systemUTC())
+        assertThat(calls.refresh(instance, session.refreshToken)).isInstanceOf(InstanceCalls.Answer.Refused::class.java)
+
+        // A copy of the cookie taken before is refused at its next re-check.
+        asIfEarlier(copy, session, made = 301, rechecked = 301)
+        assertSignInRequired(copy.get(WHO))
+
+        // Signing out again, or with no session, is answered the same.
+        assertThat(browser.post(TenantFromAddress.SIGN_OUT_PATH).status).isEqualTo(204)
+    }
+
+    @Test
+    fun `a session is over after thirty minutes without use, and twelve hours after the sign-in`() {
+        val browser = signedIn(cell.hospital)
+        val session = sessionIn(browser)
+
+        asIfEarlier(browser, session, made = 1799, rechecked = 1799)
+        // Due for its re-check, and not over: the instance is asked and answers.
+        assertThat(browser.get(WHO).status).isEqualTo(200)
+
+        asIfEarlier(browser, session, made = 1800, rechecked = 1800)
+        assertSignInRequired(browser.get(WHO))
+
+        val end = Session.LONGEST.seconds
+        asIfEarlier(browser, session, made = end, rechecked = 60)
+        assertSignInRequired(browser.get(WHO))
+    }
+
+    @Test
+    fun `a suspended tenant is refused at once, whatever its sessions`() {
+        val suspended = cell.createTenant("clinic-s", cell.scratch.shared, "عيادة تجريبية س", "Synthetic Clinic S")
+        routing.refreshCatalogue()
+        val browser = signedIn(suspended)
+        assertThat(browser.get(WHO).status).isEqualTo(200)
+
+        cell.scratch.setStatus(suspended.id, "suspended")
+        routing.refreshCatalogue()
+
+        listOf(browser.get(WHO), browser.get(TenantFromAddress.START_PATH), browser.post(TenantFromAddress.SIGN_OUT_PATH)).forEach { answer ->
+            assertThat(answer.status).describedAs("%s", answer).isEqualTo(403)
+            assertThat(answer.body).isEqualTo("""{"error":"tenant_not_active"}""")
+        }
+        // The others are served as before.
+        assertThat(signedIn(cell.clinicB).get(WHO).status).isEqualTo(200)
+    }
+
+    @Test
+    fun `a sign-in that comes back with nothing asked is refused, however the request was changed`() {
+        // A person signs in. Zitadel's sign-in pages keep their session of the instance in the browser.
+        val browser = browserAt(cell.clinicA)
+        val instanceSession = pages.checkedSession(cell.clinicA)
+        assertThat(signIn(browser, cell.clinicA, instanceSession).header("location")).isEqualTo("/")
+
+        // More than a minute later the core's session has ended, here by the browser dropping it, and
+        // someone at the same browser starts a sign-in. The pages find their session and send the
+        // browser straight back, with nothing asked: the person proved who they are before this
+        // sign-in began.
+        Thread.sleep(62_000)
+        browser.cookies.clear()
+        val answer = signIn(browser, cell.clinicA, instanceSession)
+        assertThat(answer.status).isEqualTo(303)
+        assertThat(answer.header("location")).isEqualTo("/?sign-in=failed")
+        assertThat(browser.cookies).isEmpty()
+
+        // Asked again, the person signs in.
+        assertThat(signIn(browser, cell.clinicA).header("location")).isEqualTo("/")
+    }
+
+    @Test
+    fun `a callback counts only for the sign-in under way in this browser, once, and within ten minutes`() {
+        val browser = browserAt(cell.hospital)
+        fun failed(answer: RawHttp.Response) {
+            assertThat(answer.status).describedAs("%s", answer).isEqualTo(303)
+            assertThat(answer.header("location")).isEqualTo("/?sign-in=failed")
+            assertThat(browser.cookies).doesNotContainKey(sessionCookie)
+        }
+        val callback = TenantFromAddress.CALLBACK_PATH
+
+        // No sign-in under way in this browser.
+        failed(browser.get("$callback?code=made-up&state=made-up"))
+
+        // Another state than the one this browser was given; and the cookie of the sign-in is used up.
+        val state = query(start(browser))["state"]!!
+        failed(browser.get("$callback?code=made-up&state=x$state"))
+        assertThat(browser.cookies).isEmpty()
+        failed(browser.get("$callback?code=made-up&state=$state"))
+
+        // The instance said no.
+        val again = query(start(browser))["state"]!!
+        failed(browser.get("$callback?error=access_denied&state=$again"))
+
+        // Begun more than ten minutes ago.
+        val late = query(start(browser))["state"]!!
+        val sealed = browser.cookies.getValue(underWayCookie)
+        val now = Instant.now()
+        val underWay = SignInUnderWay.read(Seal(SessionKeys.of(cell.sessionKey)).open(Seal.Purpose.SIGN_IN_UNDER_WAY, browser.address, sealed)!!)!!
+        @Suppress("UNCHECKED_CAST")
+        val written = json.readValue(underWay.write(), LinkedHashMap::class.java) as LinkedHashMap<String, Any>
+        written["began"] = now.epochSecond - 601
+        browser.cookies[underWayCookie] = sealedByHand(
+            cell.sessionKey, "sign-in-under-way", browser.address, json.writeValueAsBytes(written), keyLabel = "sign-in-under-way/${now.epochSecond / 3600}",
+        )
+        failed(browser.get("$callback?code=made-up&state=$late"))
+    }
+
+    @Test
+    fun `a request that changes something is refused unless a page of the address itself sent it`() {
+        val browser = signedIn(cell.clinicB)
+        val fromA = browser.post(WHO, from = cell.tenantOrigin.of(cell.clinicA.address))
+        assertThat(fromA.status).isEqualTo(403)
+        assertThat(fromA.body).isEqualTo("""{"error":"wrong_origin"}""")
+        assertThat(browser.post(WHO, from = null).status).isEqualTo(403)
+        // From its own page the request passes the door and meets the endpoint, which takes no POST.
+        assertThat(browser.post(WHO).status).isEqualTo(405)
+        assertThat(browser.post(WHO, "Sec-Fetch-Site: same-origin", from = null).status).isEqualTo(405)
+    }
+}

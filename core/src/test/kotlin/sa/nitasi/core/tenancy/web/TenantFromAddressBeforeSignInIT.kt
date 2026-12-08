@@ -15,9 +15,10 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 
 /**
- * The core exactly as it is built until sign-in exists (P1-02): no stand-in, no test endpoint.
- * Every address answers its sign-in page and nothing else, whatever the request carries, so no
- * address returns a tenant's data (docs/tenancy.md, "Finding the tenant").
+ * The core exactly as it is built: no stand-in for sign-in, no test endpoint. Before sign-in every
+ * address answers its sign-in page and the paths of signing in, and nothing else, whatever the
+ * request carries, so no address returns a tenant's data without a session that the core sealed
+ * (docs/tenancy.md, "Finding the tenant"; docs/sign-in.md, step 5).
  */
 @Tag("integration")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -51,8 +52,12 @@ internal class TenantFromAddressBeforeSignInIT(
     }
 
     @Test
-    fun `the core's own sign-in check accepts nobody`() {
-        assertThat(signInCheck).isSameAs(NoSignInYet)
+    fun `the core's own sign-in check takes nothing but a session cookie that the core sealed, and takes a bad one away`() {
+        assertThat(signInCheck.javaClass.name).describedAs("the core's own check, not a stand-in").startsWith(TenancyWebConfiguration::class.java.name)
+        val written = "nitasi-session=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        val answer = RawHttp.get(port, CLINIC_A, "/api/anything", "Cookie: $written")
+        assertThat(answer.status).isEqualTo(401)
+        assertThat(answer.headers["set-cookie"]).containsExactly("nitasi-session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")
     }
 
     @Test

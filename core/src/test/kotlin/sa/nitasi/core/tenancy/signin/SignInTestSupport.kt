@@ -17,6 +17,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -135,7 +136,7 @@ internal object SignInCell {
     val zitadelB: TestInstance by lazy { TestInstance("402155165764878344") }
     val zitadelOfHospital: TestInstance by lazy { TestInstance("402155165764878345") }
 
-    private fun zitadelOf(tenant: TenantId) = when (tenant) {
+    fun zitadelOf(tenant: TenantId) = when (tenant) {
         clinicA -> zitadelA
         clinicB -> zitadelB
         else -> zitadelOfHospital
@@ -152,10 +153,10 @@ internal object SignInCell {
         val token = zitadel.token(
             mapOf(
                 "iss" to instance.issuer, "sub" to account, "aud" to listOf(instance.clientId, "348213051230990300"), "azp" to instance.clientId,
-                "iat" to now.epochSecond, "exp" to now.epochSecond + 300, "nonce" to nonce, "amr" to listOf("pwd", "otp", "mfa"), "sid" to instanceSession,
+                "iat" to now.epochSecond, "auth_time" to now.epochSecond, "exp" to now.epochSecond + 300, "nonce" to nonce, "amr" to listOf("pwd", "otp", "mfa"), "sid" to instanceSession,
             ),
         )
-        val answer = CheckedToken.atCallback(token, instance, InstanceKeys.read(instance, zitadel.keyList()), nonce, now)
+        val answer = CheckedToken.atCallback(token, instance, InstanceKeys.read(instance, zitadel.keyList()), nonce, now, now)
         return (answer as? TokenAnswer.Counts)?.token ?: throw AssertionError("The token of the test did not pass the check: $answer")
     }
 
@@ -173,7 +174,7 @@ internal object SignInCell {
                 "iat" to now.epochSecond, "exp" to now.epochSecond + 300, "amr" to listOf("pwd", "otp", "mfa"), "sid" to session.instanceSession,
             ),
         )
-        val answer = CheckedToken.atRecheck(token, instance, InstanceKeys.read(instance, zitadel.keyList()), session, now)
+        val answer = CheckedToken.atRecheck(token, instance, InstanceKeys.read(instance, zitadel.keyList()), session, now, now)
         return (answer as? TokenAnswer.Counts)?.token ?: throw AssertionError("The token of the test did not pass the re-check: $answer")
     }
 }
@@ -183,11 +184,24 @@ internal object SignInCell {
  * purpose written as [purpose], at [address]. The seal itself seals nothing as a session but a
  * session, so the tests of what a key holder could do write the sealed text by hand. This is also
  * the one place that says how a sealed text is written: a change of that would show here.
+ *
+ * The key that seals is not [key] itself but the key of [keyLabel] derived from it with HKDF-SHA256
+ * (RFC 5869), written out here with HMAC alone, so that it checks the JDK's own derivation.
  */
-internal fun sealedByHand(key: ByteArray, purpose: String, address: String, content: ByteArray): String {
+internal fun sealedByHand(key: ByteArray, purpose: String, address: String, content: ByteArray, keyLabel: String = purpose): String {
     val nonce = ByteArray(12).also(SecureRandom()::nextBytes)
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(derivedByHand(key, keyLabel), "AES"), GCMParameterSpec(128, nonce))
     cipher.updateAAD("nitasi sealed v1\n$purpose\n$address".toByteArray(Charsets.UTF_8))
     return base64Url(byteArrayOf(1) + nonce + cipher.doFinal(content))
+}
+
+/** HKDF-SHA256 (RFC 5869) of [key] for [label], as the core derives a key of each purpose: one block of the expansion. */
+internal fun derivedByHand(key: ByteArray, label: String): ByteArray {
+    fun hmac(with: ByteArray, data: ByteArray) = Mac.getInstance("HmacSHA256").run {
+        init(SecretKeySpec(with, "HmacSHA256"))
+        doFinal(data)
+    }
+    val pseudorandom = hmac("nitasi session keys v1".toByteArray(Charsets.UTF_8), key)
+    return hmac(pseudorandom, "nitasi seal key\n$label".toByteArray(Charsets.UTF_8) + byteArrayOf(1))
 }

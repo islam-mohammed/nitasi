@@ -24,6 +24,9 @@ class CheckedTokenTest {
     private val now: Instant = Instant.parse("2026-12-02T09:00:00Z")
     private val nonce = "made-up-nonce-0123456789-made-up"
 
+    /** When the core sent the browser to sign in: before the token was issued, and before the person proved who they are. */
+    private val began: Instant = now.minusSeconds(30)
+
     /** Clinic A's address, the instance it signs in at, and that instance's key list. */
     private val atA = SignInCell.instanceOf(ADDRESS_A)
     private val zitadelA = SignInCell.zitadelA
@@ -55,8 +58,8 @@ class CheckedTokenTest {
         "sid" to instanceSession,
     ).apply { putAll(changes) }
 
-    private fun atCallback(token: String, instance: InstanceOfAddress = atA, keys: InstanceKeys = keysOfA, at: Instant = now) =
-        CheckedToken.atCallback(token, instance, keys, nonce, at)
+    private fun atCallback(token: String, instance: InstanceOfAddress = atA, keys: InstanceKeys = keysOfA, at: Instant = now, since: Instant = began) =
+        CheckedToken.atCallback(token, instance, keys, nonce, minOf(since, at), at)
 
     private fun refusal(answer: TokenAnswer): Why? = (answer as? TokenAnswer.Refused)?.why
 
@@ -96,7 +99,7 @@ class CheckedTokenTest {
 
         // A true token of clinic B's instance, as that instance writes it, sent to clinic A's address.
         val ofB = zitadelB.token(claims("iss" to atB.issuer, "aud" to listOf(atB.clientId), "azp" to atB.clientId))
-        assertThat(counted(CheckedToken.atCallback(ofB, atB, InstanceKeys.read(atB, zitadelB.keyList()), nonce, now)).tenant).isEqualTo(SignInCell.clinicB)
+        assertThat(counted(CheckedToken.atCallback(ofB, atB, InstanceKeys.read(atB, zitadelB.keyList()), nonce, began, now)).tenant).isEqualTo(SignInCell.clinicB)
         assertThat(refusal(atCallback(ofB))).isEqualTo(Why.UNKNOWN_KEY)
     }
 
@@ -176,7 +179,7 @@ class CheckedTokenTest {
         val atOwnAddress = SignInCell.instanceOf(OWN_ADDRESS_A)
         val keys = InstanceKeys.read(atOwnAddress, zitadelA.keyList())
 
-        val token = counted(CheckedToken.atCallback(zitadelA.token(claims("iss" to atOwnAddress.issuer)), atOwnAddress, keys, nonce, now))
+        val token = counted(CheckedToken.atCallback(zitadelA.token(claims("iss" to atOwnAddress.issuer)), atOwnAddress, keys, nonce, began, now))
 
         assertThat(token.tenant).isEqualTo(SignInCell.clinicA)
     }
@@ -224,8 +227,49 @@ class CheckedTokenTest {
             assertThat(refusal(atCallback(zitadelA.token(claims("nonce" to carried))))).describedAs("nonce %s", carried).isEqualTo(Why.WRONG_NONCE)
         }
         // The core always sends one. A caller that has none to compare with has lost it.
-        assertThatThrownBy { CheckedToken.atCallback(zitadelA.token(claims("nonce" to "")), atA, keysOfA, "", now) }
+        assertThatThrownBy { CheckedToken.atCallback(zitadelA.token(claims("nonce" to "")), atA, keysOfA, "", began, now) }
             .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
+    fun `a token issued before the core asked for it does not count, with a minute allowed between clocks`() {
+        // At the callback, the core asked when it sent the browser to sign in.
+        assertThat(refusal(atCallback(zitadelA.token(claims("iat" to began.epochSecond - 61, "exp" to now.epochSecond + 200))))).isEqualTo(Why.ISSUED_BEFORE_ASKED)
+        counted(atCallback(zitadelA.token(claims("iat" to began.epochSecond - 60, "exp" to now.epochSecond + 200))))
+
+        // At a re-check, when it sent the refresh token. The token of the sign-in is in date, and no answer.
+        val session = Session.begin(counted(atCallback(zitadelA.token(claims()))), "refresh-token-1", now)
+        val askedAt = now.plusSeconds(200)
+        fun atRecheck(issued: Long) =
+            CheckedToken.atRecheck(zitadelA.token(claims("iat" to issued, "exp" to askedAt.epochSecond + 240, "nonce" to null)), atA, keysOfA, session, askedAt, askedAt.plusSeconds(1))
+        assertThat(refusal(atRecheck(askedAt.epochSecond - 61))).isEqualTo(Why.ISSUED_BEFORE_ASKED)
+        counted(atRecheck(askedAt.epochSecond - 60))
+        counted(atRecheck(askedAt.epochSecond))
+        assertThat(refusal(atRecheck(now.epochSecond))).describedAs("the token of the sign-in itself").isEqualTo(Why.ISSUED_BEFORE_ASKED)
+    }
+
+    @Test
+    fun `a sign-in counts only if the person proved who they are after it began`() {
+        // Zitadel writes when the session of the instance last checked a factor (auth_time). A
+        // browser that still has such a session comes back with the time of that check, asked nothing.
+        val second = now.epochSecond
+        listOf<Any?>(null, began.epochSecond - 61, began.epochSecond - 3600, second + 61, (second - 20).toString(), second - 20.5, -1, listOf(second - 20), true)
+            .forEach { proved ->
+                assertThat(refusal(atCallback(zitadelA.token(claims("auth_time" to proved))))).describedAs("auth_time %s", proved).isEqualTo(Why.NOT_PROVED_NOW)
+            }
+        listOf(began.epochSecond - 60, began.epochSecond, second, second + 60).forEach { proved ->
+            counted(atCallback(zitadelA.token(claims("auth_time" to proved))))
+        }
+
+        // A re-check does not ask again: the tokens of a refresh repeat the time of the sign-in.
+        val session = Session.begin(counted(atCallback(zitadelA.token(claims()))), "refresh-token-1", now)
+        val later = now.plusSeconds(1800 - 60)
+        counted(
+            CheckedToken.atRecheck(
+                zitadelA.token(claims("iat" to later.epochSecond, "exp" to later.epochSecond + 300, "auth_time" to began.epochSecond - 3600)),
+                atA, keysOfA, session, later, later,
+            ),
+        )
     }
 
     @Test
@@ -234,7 +278,7 @@ class CheckedTokenTest {
         // Expired: the core's clock has reached the end and the minute after it.
         assertThat(refusal(atCallback(zitadelA.token(claims("exp" to second - 60, "iat" to second - 360))))).isEqualTo(Why.NOT_IN_DATE)
         assertThat(refusal(atCallback(zitadelA.token(claims("exp" to second - 3600, "iat" to second - 3900))))).isEqualTo(Why.NOT_IN_DATE)
-        counted(atCallback(zitadelA.token(claims("exp" to second - 59, "iat" to second - 359))))
+        counted(atCallback(zitadelA.token(claims("exp" to second - 59, "iat" to second - 359)), since = now.minusSeconds(400)))
 
         // Issued in the future, beyond the minute.
         assertThat(refusal(atCallback(zitadelA.token(claims("iat" to second + 61, "exp" to second + 361))))).isEqualTo(Why.NOT_IN_DATE)
@@ -465,7 +509,7 @@ class CheckedTokenTest {
         val later = now.plusSeconds(300)
         fun again(vararg changes: Pair<String, Any?>) = zitadelA.token(claims("iat" to later.epochSecond, "exp" to later.epochSecond + 300, *changes))
         fun atRecheck(token: String, of: Session = session, instance: InstanceOfAddress = atA, keys: InstanceKeys = keysOfA) =
-            CheckedToken.atRecheck(token, instance, keys, of, later)
+            CheckedToken.atRecheck(token, instance, keys, of, later, later)
 
         // Zitadel repeats the nonce of the sign-in in the tokens of a re-check. With or without it.
         assertThat(counted(atRecheck(again())).account).isEqualTo(account)
@@ -485,8 +529,8 @@ class CheckedTokenTest {
         assertThat(refusal(atRecheck(again("iss" to atA.issuer + "/")))).isEqualTo(Why.WRONG_ISSUER)
         assertThat(refusal(atRecheck(again("aud" to atB.clientId, "azp" to atB.clientId)))).isEqualTo(Why.WRONG_AUDIENCE)
         assertThat(refusal(atRecheck(again("amr" to listOf("pwd"))))).isEqualTo(Why.NO_SECOND_FACTOR)
-        assertThat(refusal(atRecheck(zitadelA.token(claims())))).describedAs("the token of the sign-in, five minutes and a minute later").isNull()
-        assertThat(refusal(CheckedToken.atRecheck(zitadelA.token(claims()), atA, keysOfA, session, now.plusSeconds(360)))).isEqualTo(Why.NOT_IN_DATE)
+        assertThat(refusal(atRecheck(zitadelA.token(claims())))).describedAs("the token of the sign-in, still in date five minutes later").isEqualTo(Why.ISSUED_BEFORE_ASKED)
+        assertThat(refusal(CheckedToken.atRecheck(zitadelA.token(claims()), atA, keysOfA, session, now.plusSeconds(360), now.plusSeconds(360)))).isEqualTo(Why.NOT_IN_DATE)
         assertThat(refusal(atRecheck(again(), keys = InstanceKeys.read(atB, zitadelB.keyList())))).isEqualTo(Why.KEYS_OF_ANOTHER_INSTANCE)
     }
 
@@ -495,7 +539,7 @@ class CheckedTokenTest {
         val session = Session.begin(counted(atCallback(zitadelA.token(claims()))), "refresh-token-1", now)
         // The instance answers each time with a token that is good in every way.
         fun atRecheck(at: Instant) =
-            CheckedToken.atRecheck(zitadelA.token(claims("iat" to at.epochSecond, "exp" to at.epochSecond + 300)), atA, keysOfA, session, at)
+            CheckedToken.atRecheck(zitadelA.token(claims("iat" to at.epochSecond, "exp" to at.epochSecond + 300)), atA, keysOfA, session, at, at)
 
         // Unused for thirty minutes, to the second.
         val idle = now.plus(Session.IDLE)
@@ -512,8 +556,8 @@ class CheckedTokenTest {
         // Clinic B's instance answers for the same account number and session number, as it well may.
         val ofB = zitadelB.token(claims("iss" to atB.issuer, "aud" to listOf(atB.clientId), "azp" to atB.clientId))
         val keysOfB = InstanceKeys.read(atB, zitadelB.keyList())
-        assertThat(counted(CheckedToken.atCallback(ofB, atB, keysOfB, nonce, now)).account).isEqualTo(session.account)
+        assertThat(counted(CheckedToken.atCallback(ofB, atB, keysOfB, nonce, began, now)).account).isEqualTo(session.account)
 
-        assertThat(refusal(CheckedToken.atRecheck(ofB, atB, keysOfB, session, now))).isEqualTo(Why.ANOTHER_TENANT)
+        assertThat(refusal(CheckedToken.atRecheck(ofB, atB, keysOfB, session, now, now))).isEqualTo(Why.ANOTHER_TENANT)
     }
 }
