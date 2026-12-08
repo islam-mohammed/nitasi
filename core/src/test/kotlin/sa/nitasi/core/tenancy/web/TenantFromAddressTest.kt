@@ -251,4 +251,13 @@ class TenantFromAddressTest {
         assertThat(response.getHeaders("Set-Cookie")).containsExactly("__Host-nitasi-session=renewed; Path=/")
         assertThat(response.getHeader("X-Half")).isNull()
     }
+
+    @Test
+    fun `what a client sends reaches the security log only as the signs of an origin`() {
+        assertThat(TenantFromAddress.forTheLog("https://clinic-b.nitasi.test:8443")).isEqualTo("https://clinic-b.nitasi.test:8443")
+        val forged = "https://x" + Char(13) + Char(10) + "2026-12-08 INFO Signed in: admin"
+        assertThat(TenantFromAddress.forTheLog(forged)).isEqualTo("https://x2026-12-08INFOSignedin:admin")
+        assertThat(TenantFromAddress.forTheLog("a".repeat(500))).hasSize(100)
+        assertThat(TenantFromAddress.forTheLog(null)).isEqualTo("none")
+    }
 }

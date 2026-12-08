@@ -80,7 +80,10 @@ internal class TenantFromAddress(
         if (tenant == null || tenant.status == "setting_up") return refuse(response, Refusal.NOT_FOUND)
 
         if (request.method !in SAFE_METHODS && !fromThisAddress(request, address)) {
-            security.warn("Refused a {} request at {} from another origin ({})", request.method, address, request.getHeader("Origin")?.take(100) ?: request.getHeader("Sec-Fetch-Site")?.take(20))
+            security.warn(
+                "Refused a {} request at {} from another origin ({})",
+                forTheLog(request.method), address, forTheLog(request.getHeader("Origin") ?: request.getHeader("Sec-Fetch-Site")),
+            )
             return refuse(response, Refusal.WRONG_ORIGIN)
         }
         // Signing out is answered at a suspended or closed tenant's address too: it takes the
@@ -178,6 +181,13 @@ internal class TenantFromAddress(
             val name = host.lowercase(Locale.ROOT).removeSuffix(".")
             return name.takeIf { it.length <= 253 && address.matches(it) }
         }
+
+        /**
+         * What a request says, as the security log may hold it: letters, digits and the signs of an
+         * origin only, at most 100 characters. Nothing a client sends can start a line of its own.
+         */
+        fun forTheLog(said: String?): String =
+            said?.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in ":/.-_[]" }?.take(100) ?: "none"
 
         fun refusalFor(reason: TenantNotServed.Reason): Refusal = when (reason) {
             TenantNotServed.Reason.UNKNOWN_TENANT -> Refusal.NOT_FOUND

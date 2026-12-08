@@ -394,7 +394,7 @@ internal class SignInFlow(
         // here was sealed by a holder of the session key, and its refresh token goes to no instance.
         val instance = atThisAddress?.takeIf { it.tenant == session.tenant }
         if (instance == null) {
-            security.warn("Ended {} at {}: the address has no sign-in now, or is another tenant's", session, request.serverName)
+            security.warn("Ended {} at {}: the address has no sign-in now, or is another tenant's", session, TenantFromAddress.forTheLog(request.serverName))
             response.addHeader(SET_COOKIE, sessionCookie.takingAway())
             return SignIn.Invalid
         }
@@ -537,16 +537,16 @@ internal class SignInFlow(
     }
 
     private fun refused(request: HttpServletRequest, response: HttpServletResponse, why: String, answer: String = SIGN_IN_FAILED) {
-        security.warn("Refused a sign-in at {}: {}", request.serverName.take(253), why)
+        security.warn("Refused a sign-in at {}: {}", TenantFromAddress.forTheLog(request.serverName), why)
         toTheApp(response, answer)
     }
 
     private fun noteRefusedCookie(request: HttpServletRequest, why: OpenedSession.Why) {
         when (why) {
-            OpenedSession.Why.OVER -> log.debug("A session cookie at {} is over", request.serverName)
+            OpenedSession.Why.OVER -> log.debug("A session cookie at {} is over", TenantFromAddress.forTheLog(request.serverName))
             // Only a copy of the core with a clock far ahead, or a holder of a session key, seals such a cookie.
-            OpenedSession.Why.DATED_AHEAD, OpenedSession.Why.NOT_A_SESSION -> security.error("Refused a session cookie at {}: {}. Check the clocks and who holds the session key", request.serverName, why)
-            else -> security.warn("Refused a session cookie at {}: {}", request.serverName, why)
+            OpenedSession.Why.DATED_AHEAD, OpenedSession.Why.NOT_A_SESSION -> security.error("Refused a session cookie at {}: {}. Check the clocks and who holds the session key", TenantFromAddress.forTheLog(request.serverName), why)
+            else -> security.warn("Refused a session cookie at {}: {}", TenantFromAddress.forTheLog(request.serverName), why)
         }
     }
 
