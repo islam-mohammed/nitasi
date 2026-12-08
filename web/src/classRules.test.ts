@@ -69,6 +69,22 @@ describe('lint rules for the design', { timeout: 60_000 }, () => {
     expect(await problemsWith(value)).toContain(restricted);
   });
 
+  it.each([
+    'bg-primary/80',
+    'hover:bg-primary/90',
+    'text-critical/90',
+    'ring-primary/50',
+    'bg-primary-hover/80',
+    'dark:bg-critical-soft/20',
+    'border-line/50',
+  ])('refuses %s, a token made see-through, whose contrast nothing checks', async (seeThrough) => {
+    expect(await problemsWith(seeThrough)).toContain(restricted);
+  });
+
+  it.each(['bg-muted', 'hover:bg-muted'])('refuses %s: muted is the colour of secondary text', async (muted) => {
+    expect(await problemsWith(muted)).toContain(restricted);
+  });
+
   it.each(['bg-red-500', 'text-white', 'bg-black', 'border-gray-200', 'text-teal-700', 'shell__name'])(
     'refuses %s, which is not a token or a Tailwind class',
     async (foreign) => {
@@ -105,6 +121,9 @@ describe('lint rules for the design', { timeout: 60_000 }, () => {
     'bg-ai-soft text-ai border-dashed',
     'bg-transparent border-current',
     'text-lg leading-body',
+    'text-lg/7',
+    'bg-primary text-on-primary hover:bg-primary-hover',
+    'text-muted',
     'data-[state=open]:bg-soft',
   ])('accepts "%s"', async (accepted) => {
     expect(await problemsWith(accepted)).toEqual([]);

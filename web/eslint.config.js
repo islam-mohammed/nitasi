@@ -1,6 +1,7 @@
 import js from '@eslint/js';
 import tailwind from 'eslint-plugin-better-tailwindcss';
 import reactHooks from 'eslint-plugin-react-hooks';
+import { readFileSync } from 'node:fs';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
@@ -16,6 +17,14 @@ const byHand = 'Use a token from src/styles.css. If none fits, add one there.';
 
 const colour = '#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])';
 const colourFunction = '(?:rgba?|hsla?|hwb|oklab|oklch|lab|lch)\\(';
+
+// The colour tokens, read from src/styles.css, longest first so that primary-hover is not read as
+// primary. A token made see-through, such as bg-primary/80, is a colour that the contrast test in
+// designTokens.test.ts never checks.
+const tokens = [...readFileSync(new URL('./src/styles.css', import.meta.url), 'utf8').matchAll(/--color-([a-z-]+):\s*#/g)]
+  .map(([, name]) => name)
+  .filter((name, i, all) => all.indexOf(name) === i)
+  .sort((a, b) => b.length - a.length);
 
 export default tseslint.config(
   { ignores: ['dist', 'coverage'] },
@@ -64,6 +73,15 @@ export default tseslint.config(
               // text-lg/[1.7], [color:red]. Brackets in a variant, such as data-[open]:, are fine.
               pattern: '^(?:[^\\s]*:)?!?-?[^:\\s]*\\[[^\\]]*\\]!?(?:/[^:\\s]*)?!?$',
               message: `A value written by hand. ${byHand}`,
+            },
+            {
+              pattern: `^(?:[^\\s]*:)?!?-?[a-z-]+-(?:${tokens.join('|')})/[^:\\s]+$`,
+              message: 'A see-through colour is not checked for contrast. Use a token as it is, or add one.',
+            },
+            {
+              // shadcn uses bg-muted for a grey fill. Here muted is the colour of secondary text.
+              pattern: '^(?:[^\\s]*:)?!?bg-muted!?$',
+              message: 'muted is the colour of secondary text. For a quiet background use canvas; for a loading shape, line.',
             },
           ],
         },
