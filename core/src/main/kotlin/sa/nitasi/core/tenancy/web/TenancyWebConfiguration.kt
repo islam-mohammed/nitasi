@@ -10,8 +10,15 @@ import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RestController
-import sa.nitasi.core.tenancy.SignIn
+import org.springframework.core.env.ConfigurableEnvironment
 import sa.nitasi.core.tenancy.SignInCheck
+import sa.nitasi.core.tenancy.signin.ApplicationKeys
+import sa.nitasi.core.tenancy.signin.CoreSignInSettings
+import sa.nitasi.core.tenancy.signin.ZitadelInstanceCalls
+import sa.nitasi.core.tenancy.signin.Seal
+import sa.nitasi.core.tenancy.signin.SignInFlow
+import sa.nitasi.migrate.RawSettings
+import java.time.Clock
 import sa.nitasi.core.tenancy.routing.SignInPage
 import sa.nitasi.core.tenancy.routing.TenantRouting
 
@@ -25,21 +32,34 @@ internal class TenancyWebConfiguration {
      * runs with no tenant bound, so it can reach no tenant data.
      */
     @Bean
-    fun tenantFromAddress(routing: TenantRouting, signInCheck: SignInCheck) =
-        FilterRegistrationBean(TenantFromAddress({ routing.catalogue.snapshot }, signInCheck)).apply {
+    fun tenantFromAddress(routing: TenantRouting, signInCheck: SignInCheck, signIns: SignInFlow, settings: CoreSignInSettings) =
+        FilterRegistrationBean(TenantFromAddress({ routing.catalogue.snapshot }, signInCheck, signIns, settings.tenantOrigin)).apply {
             order = Ordered.HIGHEST_PRECEDENCE + 2
             addUrlPatterns("/*")
             setDispatcherTypes(DispatcherType.REQUEST)
         }
 
-    /** Until sign-in exists (P1-02), which replaces this, no request is signed in. */
+    /** What the running core needs to sign people in, from the environment. A core without it does not start. */
     @Bean
-    fun signInCheck(): SignInCheck = NoSignInYet
-}
+    fun coreSignInSettings(environment: ConfigurableEnvironment): CoreSignInSettings = CoreSignInSettings.from(RawSettings.of(environment))
 
-/** The answer for every request until P1-02 supplies the real check: no sign-in, so no tenant data. */
-internal object NoSignInYet : SignInCheck {
-    override fun check(request: HttpServletRequest): SignIn = SignIn.None
+    /** Sign-in and sign-out at the core, at each tenant's own instance (P1-02 step 5). */
+    @Bean
+    fun signInFlow(routing: TenantRouting, settings: CoreSignInSettings): SignInFlow {
+        val clock = Clock.systemUTC()
+        return SignInFlow(
+            catalogue = { routing.catalogue.snapshot },
+            signInOrigin = settings.signInOrigin,
+            tenantOrigin = settings.tenantOrigin,
+            seal = Seal(settings.sessionKeys, clock = clock),
+            calls = ZitadelInstanceCalls(settings.zitadel, settings.tenantOrigin, ApplicationKeys(settings.keysDirectory), clock),
+            clock = clock,
+        )
+    }
+
+    /** The check of every request after sign-in: the session cookie that the core sealed, re-checked every five minutes. */
+    @Bean
+    fun signInCheck(signIns: SignInFlow): SignInCheck = SignInCheck(signIns::check)
 }
 
 /**

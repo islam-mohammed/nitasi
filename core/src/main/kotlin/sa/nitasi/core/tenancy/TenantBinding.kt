@@ -18,6 +18,9 @@ package sa.nitasi.core.tenancy
 
 private val boundTenant: ScopedValue<TenantId> = ScopedValue.newInstance()
 
+/** The account that signed in, for the work of one request (docs/sign-in.md, "Who signed in"). Bound only with its tenant. */
+private val boundAccount: ScopedValue<AccountId> = ScopedValue.newInstance()
+
 /** The tenant of the work that is running now. Every module may read it. */
 object CurrentTenant {
 
@@ -32,6 +35,27 @@ object CurrentTenant {
 
     /** The bound tenant, or null. For code that has a sensible answer when there is none. */
     fun orNull(): TenantId? = if (boundTenant.isBound) boundTenant.get() else null
+}
+
+/**
+ * The account that signed in, for the request that is running now (docs/sign-in.md, "Who signed
+ * in"). Every module may read it. It is bound only for a web request after sign-in, together with
+ * the tenant, and means something only with that tenant. Work that no person started, such as an
+ * event consumer or a scheduled job, has none.
+ */
+object CurrentAccount {
+
+    /** Whether an account is bound for the work that is running now. */
+    val isBound: Boolean get() = boundAccount.isBound
+
+    /** The account that signed in. With none bound, refuses: such work was started by nobody who signed in. */
+    fun get(): AccountId {
+        if (!boundAccount.isBound) throw NoAccountBound()
+        return boundAccount.get()
+    }
+
+    /** The account that signed in, or null. For code that has a sensible answer when there is none. */
+    fun orNull(): AccountId? = if (boundAccount.isBound) boundAccount.get() else null
 }
 
 /**
@@ -50,11 +74,25 @@ object TenantBinder {
         if (boundTenant.isBound) throw TenantAlreadyBound()
         return ScopedValue.where(boundTenant, tenant).call(ScopedValue.CallableOp<T, RuntimeException> { work() })
     }
+
+    /**
+     * Runs [work] with [tenant] bound, and [account] as the one who signed in, for a request after
+     * sign-in. The same rules as [bind]: both end with [work], and neither can be bound again
+     * further down.
+     */
+    fun <T> bind(tenant: TenantId, account: AccountId, work: () -> T): T {
+        if (boundTenant.isBound || boundAccount.isBound) throw TenantAlreadyBound()
+        return ScopedValue.where(boundTenant, tenant).where(boundAccount, account).call(ScopedValue.CallableOp<T, RuntimeException> { work() })
+    }
 }
 
 /** Work that needs a tenant ran without one. */
 class NoTenantBound :
     IllegalStateException("No tenant is bound for this work, so it cannot reach tenant data (docs/tenancy.md)")
+
+/** Work that needs the account that signed in ran without one. */
+class NoAccountBound :
+    IllegalStateException("No account is bound for this work: no person who signed in started it (docs/sign-in.md)")
 
 /** Code tried to bind a tenant while one was bound. The binding in force stays as it was. */
 class TenantAlreadyBound :

@@ -18,6 +18,7 @@ import sa.nitasi.core.tenancy.routing.RoutingConfiguration
 import sa.nitasi.core.tenancy.routing.ScratchCell
 import sa.nitasi.core.tenancy.routing.TenantRouting
 import sa.nitasi.migrate.EnvironmentCredentials
+import sa.nitasi.migrate.TestSignIn
 import java.net.ServerSocket
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -177,7 +178,7 @@ internal class TenantFromAddressIT(
         listOf("/api/sign-in-page/", "/api/sign-in-page;x", "/api/Sign-In-Page", "/api/sign-in-page/../test/who-am-i").forEach { path ->
             assertThat(get(CLINIC_A, path).status).describedAs(path).isIn(400, 401)
         }
-        assertRefused(RawHttp.send(port, "POST /api/sign-in-page HTTP/1.1\r\nHost: $CLINIC_A\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), 401, "sign_in_required")
+        assertRefused(RawHttp.send(port, "POST /api/sign-in-page HTTP/1.1\r\nHost: $CLINIC_A\r\nOrigin: ${TestSignIn.settings().tenantOrigin.of(CLINIC_A)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), 401, "sign_in_required")
         assertThat(whoAmI.calls.get()).isEqualTo(calls)
     }
 

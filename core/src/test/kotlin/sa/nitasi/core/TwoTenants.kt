@@ -23,7 +23,16 @@ import sa.nitasi.core.tenancy.routing.ScratchCell
 import sa.nitasi.core.tenancy.web.ADDRESS_TEST_PROFILE
 import sa.nitasi.core.tenancy.web.RawHttp
 import sa.nitasi.core.tenancy.web.testSignIn
+import sa.nitasi.core.tenancy.signin.CoreSignInSettings
 import sa.nitasi.migrate.CredentialSource
+import sa.nitasi.migrate.FirstAdminAccess
+import sa.nitasi.migrate.OriginForm
+import sa.nitasi.migrate.SignInInstance
+import sa.nitasi.migrate.SignInSettings
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.SecureRandom
+import java.util.Base64
 import sa.nitasi.migrate.EnvironmentCredentials
 import sa.nitasi.migrate.FirstFacility
 import sa.nitasi.migrate.MigrationSettings
@@ -93,10 +102,22 @@ internal class TwoTenantCell(private val name: String) {
      */
     val baseDomain: String = TestSignIn.baseDomain(name)
 
+    /**
+     * The cell's own part of the secrets store: the core's key for each tenant's instance, which the
+     * command puts here and the core reads from here (`NITASI_SIGN_IN_KEYS_DIR`).
+     */
+    val signInKeys: Path = Files.createTempDirectory("nitasi-sign-in-keys")
+
+    /** The cell's session key (`NITASI_SESSION_KEY`), made up for this run. A test that must seal a session by hand uses it. */
+    val sessionKey: ByteArray = ByteArray(32).also(SecureRandom()::nextBytes)
+
+    /** How a tenant's address is reached from a browser here (`NITASI_TENANT_ORIGIN`): the origin of a page of the address. */
+    val tenantOrigin: OriginForm by lazy { TestSignIn.settings(signInKeys).tenantOrigin }
+
     /** The command that creates a tenant, over this cell and as its owner roles: the code that creates a real customer. */
     val creation: TenantCreation by lazy {
         val owner = scratch.catalogue.ownerCredential
-        TenantCreation(MigrationSettings(scratch.catalogue.jdbcUrl, owner.user, owner.password), owners, baseDomain, TestSignIn.instances())
+        TenantCreation(MigrationSettings(scratch.catalogue.jdbcUrl, owner.user, owner.password), owners, baseDomain, TestSignIn.instances(signInKeys))
     }
 
     fun create() {
@@ -111,6 +132,7 @@ internal class TwoTenantCell(private val name: String) {
         runCatching { TestSignIn.removeInstances(scratch.catalogue, creation.signIn) }
         extraDatabases.forEach { it.remove() }
         scratch.remove()
+        runCatching { signInKeys.toFile().deleteRecursively() }
     }
 
     /** One more synthetic tenant, made by the command. The running core serves it from its next reading of the catalogue. */
@@ -120,9 +142,11 @@ internal class TwoTenantCell(private val name: String) {
                 shortName = shortName, nameAr = nameAr, nameEn = nameEn, database = database.database,
                 firstFacility = FirstFacility(FIRST_FACILITY_CODE, "المنشأة الرئيسية", "Main facility"),
                 firstAdmin = TestSignIn.admin,
+                // A made-up password, so that the tests can sign in as the first administrator.
+                firstAdminAccess = FirstAdminAccess.PASSWORD,
             ),
         )
-        return SyntheticTenant(shortName, TenantId.of(made.id), made.addresses.first(), FacilityId(made.facilityId), database).also { created += it }
+        return SyntheticTenant(shortName, TenantId.of(made.id), made.addresses.first(), FacilityId(made.facilityId), database, made.signIn).also { created += it }
     }
 
     /**
@@ -146,6 +170,10 @@ internal class TwoTenantCell(private val name: String) {
         put("nitasi.tenancy.catalogue-url", scratch.catalogue.jdbcUrl)
         put("nitasi.tenancy.catalogue-username", scratch.catalogue.coreCredential.user)
         put(RoutingConfiguration.CATALOGUE_PASSWORD, scratch.catalogue.coreCredential.password)
+        // Sign-in: the core reads its key for each tenant's instance where the command put it, and
+        // seals sessions with the cell's own session key. The rest comes from the machine or the pipeline.
+        put(SignInSettings.KEYS_DIRECTORY, signInKeys.toString())
+        put(CoreSignInSettings.SESSION_KEY, Base64.getEncoder().encodeToString(sessionKey))
         databases.forEach { database ->
             val base = EnvironmentCredentials.variableBase(scratch.credentialName(database))
             put("${base}_USER", database.coreCredential.user)
@@ -204,16 +232,17 @@ internal class TwoTenantCell(private val name: String) {
     }
 
     /** Requests to the core that listens on [port], each at a tenant's own address, as the cell's gateway passes them on. */
-    fun web(port: Int) = Web(port)
+    fun web(port: Int) = Web(port, tenantOrigin)
 
-    class Web(private val port: Int) {
+    class Web(private val port: Int, private val origin: OriginForm) {
 
         /** A GET at the address of [at], signed in as that tenant unless [signedInAs] says otherwise; null is no sign-in. */
         fun get(at: SyntheticTenant, path: String, signedInAs: SyntheticTenant? = at): RawHttp.Response =
             RawHttp.get(port, at.address, path, *signIn(signedInAs))
 
+        /** A POST at the address of [at], sent as a page of that address sends it: with its origin. */
         fun post(at: SyntheticTenant, path: String, body: String = "", signedInAs: SyntheticTenant? = at): RawHttp.Response =
-            RawHttp.request(port, "POST", at.address, path, body, *signIn(signedInAs))
+            RawHttp.request(port, "POST", at.address, path, body, "Origin: ${origin.of(at.address)}", *signIn(signedInAs))
 
         private fun signIn(tenant: SyntheticTenant?): Array<String> = if (tenant == null) emptyArray() else arrayOf(testSignIn(tenant.id))
     }
@@ -234,6 +263,8 @@ internal class SyntheticTenant(
     val facility: FacilityId,
     /** The database that holds it. */
     val database: ScratchTenantDatabase,
+    /** Its instance in Zitadel, the core's application there, and its first administrator, with a made-up password. */
+    val signIn: SignInInstance? = null,
 ) {
 
     /** Runs [work] with this tenant bound, as a request for it does once it is signed in. */

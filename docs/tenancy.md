@@ -123,7 +123,8 @@ binding defeats both. See [Known limits](#known-limits).
 | The tenant's database is unreachable or at the wrong version | 503 for that tenant only |
 
 Sign-in itself is P1-02. P1-01 builds the address lookup and the place where the token check plugs
-in. Until P1-02 is merged, the core offers no address that returns a tenant's data.
+in. P1-02 built sign-in ([sign-in.md](sign-in.md)); from its step 5 the core serves a tenant's data
+only to a session that it sealed after a sign-in at that tenant's own instance.
 
 **As built (step 7).** One filter, `TenantFromAddress` in `sa.nitasi.core.tenancy.web`, sees every
 request to the core's public port, and it is the only place on the web side that binds a tenant.
@@ -148,7 +149,9 @@ request to the core's public port, and it is the only place on the web side that
   can tell its staff why they cannot get in. This shows anyone that the address belongs to a
   customer who is suspended or has left; the address itself is public. The owner chose this
   over 404 before sign-in on 1 December 2026, after the review of step 7.
-- **Before sign-in** the only answer is `GET /api/sign-in-page`: the customer's names in Arabic
+- **Before sign-in** the answers are `GET /api/sign-in-page` and, from P1-02 step 5, the paths of
+  signing in and out ([sign-in.md](sign-in.md#the-paths-before-sign-in)). The sign-in page is
+  the customer's names in Arabic
   and English and its languages, from the catalogue, with no tenant bound, so no tenant database
   can be read. Any other path or method, or the same path written differently, needs a sign-in.
   The logo is not read into the core with the rest of the catalogue: at up to 256 KiB for each
@@ -156,7 +159,10 @@ request to the core's public port, and it is the only place on the web side that
   instance (P1-02, [sign-in.md](sign-in.md)).
 - **The place where sign-in plugs in** is `SignInCheck`, public in the `tenancy` module. For each
   request it answers no sign-in, a sign-in that is not valid, or a valid one that names one
-  tenant. Until P1-02 replaces it, the core's own answer is "no sign-in" for every request.
+  tenant and the account that signed in. The core's own is the session cookie of P1-02 step 5,
+  re-checked every five minutes; a re-check that cannot reach the instance is a fourth answer,
+  503 `sign_in_unavailable`. A request that may change something must come from a page of its own
+  address (403 `wrong_origin`), because every tenant's address is the same site for a browser.
 - **The binding** is made only when the sign-in names the tenant that the address leads to, and
   it lasts for the rest of that request. A sign-in that names another tenant is answered 403 and
   written to the `sa.nitasi.security` log, with both tenants' IDs, until the audit log exists

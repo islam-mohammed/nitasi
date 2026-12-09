@@ -23,6 +23,12 @@ nitasi:
     # NITASI_CREDENTIAL_<NAME>_USER and _PASSWORD until the secrets store exists (P1-30).
     # Migrations run in a separate step (`migrate`), with their own settings.
 
+  # Sign-in (docs/sign-in.md, "Sign-in at the core, as built (step 5)") reads its settings, like
+  # every secret, as they are written in the environment: NITASI_ZITADEL_API_URL (Zitadel inside the
+  # cell), NITASI_SIGN_IN_ORIGIN and NITASI_TENANT_ORIGIN, NITASI_SIGN_IN_KEYS_DIR (the core's key
+  # for each tenant's instance), and NITASI_SESSION_KEY with, while it is being changed,
+  # NITASI_SESSION_KEY_ALSO_ACCEPTED. None has a default, so a core without them does not start.
+
 server:
   shutdown: graceful
   # The tenant comes from the host name of each request as the cell's gateway passes it on

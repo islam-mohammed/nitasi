@@ -7,6 +7,7 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
+import sa.nitasi.core.tenancy.AccountId
 import sa.nitasi.core.tenancy.CurrentTenant
 import sa.nitasi.core.tenancy.SignIn
 import sa.nitasi.core.tenancy.SignInCheck
@@ -16,6 +17,7 @@ import sa.nitasi.core.tenancy.signin.SignInCell.ADDRESS_A
 import sa.nitasi.core.tenancy.signin.SignInCell.ADDRESS_B
 import sa.nitasi.core.tenancy.signin.SignInCell.ADDRESS_HOSPITAL
 import sa.nitasi.core.tenancy.signin.SignInCell.OWN_ADDRESS_A
+import sa.nitasi.core.tenancy.web.NoPathsBeforeSignIn
 import sa.nitasi.core.tenancy.web.TenantFromAddress
 import java.security.SecureRandom
 import java.time.Clock
@@ -154,7 +156,12 @@ class SealedSessionTest {
         assertThatThrownBy { SessionKeys.of(key, key.copyOf()) }.hasMessageContaining("the same key")
 
         val keys = SessionKeys.of(key, newKey())
-        assertThat(keys.accepted).hasSize(2).first().isSameAs(keys.sealing)
+        assertThat(keys.accepted("session")).hasSize(2)
+        assertThat(keys.accepted("session").first().encoded).isEqualTo(keys.sealing("session").encoded)
+        // Each purpose has a key of its own, derived from the session key and never the session key itself.
+        assertThat(keys.sealing("session").encoded).isEqualTo(derivedByHand(key, "session")).isNotEqualTo(key)
+        assertThat(keys.sealing("sign-in-under-way/1").encoded).isEqualTo(derivedByHand(key, "sign-in-under-way/1"))
+            .isNotEqualTo(keys.sealing("session").encoded).isNotEqualTo(keys.sealing("sign-in-under-way/2").encoded)
         assertThat(keys.toString()).isEqualTo("SessionKeys(2 accepted)")
     }
 
@@ -380,6 +387,25 @@ class SealedSessionTest {
     }
 
     @Test
+    fun `a sign-in under way is sealed with the key of the hour, and opens in that hour and the next only`() {
+        val hour = Instant.parse("2026-12-08T10:00:00Z")
+        fun at(instant: Instant) = Seal(SessionKeys.of(key), clock = Clock.fixed(instant, ZoneOffset.UTC))
+        val underWay = at(hour.plusSeconds(3590)).sealUnderWay(ByteArray(40), ADDRESS_A)
+
+        assertThat(at(hour).open(Seal.Purpose.SIGN_IN_UNDER_WAY, ADDRESS_A, underWay)).isNotNull()
+        assertThat(at(hour.plusSeconds(3600 + 600)).open(Seal.Purpose.SIGN_IN_UNDER_WAY, ADDRESS_A, underWay)).describedAs("in the next hour").isNotNull()
+        assertThat(at(hour.plusSeconds(7200)).open(Seal.Purpose.SIGN_IN_UNDER_WAY, ADDRESS_A, underWay)).describedAs("two hours on").isNull()
+        assertThat(at(hour.minusSeconds(1)).open(Seal.Purpose.SIGN_IN_UNDER_WAY, ADDRESS_A, underWay)).describedAs("the hour before").isNull()
+
+        // The key of the hour is derived from the session key, and is not the key that seals sessions.
+        val label = "sign-in-under-way/" + hour.epochSecond / 3600
+        val byHand = sealedByHand(key, "sign-in-under-way", ADDRESS_A, byteArrayOf(7), keyLabel = label)
+        assertThat(at(hour).open(Seal.Purpose.SIGN_IN_UNDER_WAY, ADDRESS_A, byHand)!!.content).containsExactly(7)
+        val withTheSessionsKey = sealedByHand(key, "sign-in-under-way", ADDRESS_A, byteArrayOf(7), keyLabel = "session")
+        assertThat(at(hour).open(Seal.Purpose.SIGN_IN_UNDER_WAY, ADDRESS_A, withTheSessionsKey)).isNull()
+    }
+
+    @Test
     fun `one kind of sealed text does not open as another`() {
         // The other kind may hold any bytes, even ones written exactly like a session.
         val underWay = plain.sealUnderWay(session.write(), ADDRESS_A)
@@ -530,11 +556,11 @@ class SealedSessionTest {
      * How step 5 will put the cookie behind `SignInCheck`, without the re-check: only to show here
      * what `TenantFromAddress` answers. It is not the real one.
      */
-    private fun signInCheck(reader: SessionOfRequest) = SignInCheck { request ->
+    private fun signInCheck(reader: SessionOfRequest) = SignInCheck { request, _ ->
         when (val opened = reader.read(request)) {
             OpenedSession.None -> SignIn.None
             is OpenedSession.Refused -> SignIn.Invalid
-            is OpenedSession.Open -> SignIn.Valid(opened.session.tenant)
+            is OpenedSession.Open -> SignIn.Valid(opened.session.tenant, AccountId(opened.session.account))
         }
     }
 
@@ -544,7 +570,7 @@ class SealedSessionTest {
         var bound: TenantId? = null
         val request = if (sealedCookie == null) request(host) else request(host, Cookie(cookie.name, sealedCookie))
         val response = MockHttpServletResponse()
-        TenantFromAddress({ SignInCell.catalogue }, signInCheck(reader())).doFilter(request, response, FilterChain { _, _ -> bound = CurrentTenant.orNull() })
+        TenantFromAddress({ SignInCell.catalogue }, signInCheck(reader()), NoPathsBeforeSignIn, SignInCell.origin).doFilter(request, response, FilterChain { _, _ -> bound = CurrentTenant.orNull() })
         return Answer(response.status, response.contentAsString, bound)
     }
 

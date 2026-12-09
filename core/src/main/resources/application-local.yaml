@@ -17,3 +17,19 @@ NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER: nitasi_core_shared_01
 NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_PASSWORD: nitasi-local-only
 NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER: nitasi_core_dedicated_01
 NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD: nitasi-local-only
+
+# Sign-in at the core (docs/sign-in.md, "Sign-in at the core, as built (step 5)"), as -Plocal gives
+# them to create-tenant. Zitadel is reached past its proxy, as inside the cell; the dev container
+# sets NITASI_ZITADEL_API_URL to http://zitadel:8080, which comes first. The keys directory is the
+# one create-tenant writes, seen from core/, where bootRun runs.
+NITASI_ZITADEL_API_URL: http://localhost:8181
+NITASI_SIGN_IN_ORIGIN: "http://{host}:8180"
+NITASI_TENANT_ORIGIN: "http://{host}:8080"
+NITASI_SIGN_IN_KEYS_DIR: ../local/generated/sign-in-keys
+
+spring:
+  config:
+    # The session key (NITASI_SESSION_KEY) is never written in a file of the repository. The
+    # zitadel-keys container makes one for this machine into local/generated/core-secrets, a file
+    # named after the setting, as a secrets store hands one over (P1-30).
+    import: optional:configtree:../local/generated/core-secrets/

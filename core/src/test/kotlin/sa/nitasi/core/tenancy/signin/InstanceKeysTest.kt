@@ -73,10 +73,10 @@ class InstanceKeysTest {
         val nonce = "made-up-nonce-0123456789-made-up"
         val claims = mapOf(
             "iss" to atA.issuer, "sub" to "348213051230990500", "aud" to atA.clientId, "iat" to now.epochSecond, "exp" to now.epochSecond + 300,
-            "nonce" to nonce, "amr" to listOf("user", "mfa"), "sid" to "348213051230990600",
+            "auth_time" to now.epochSecond, "nonce" to nonce, "amr" to listOf("user", "mfa"), "sid" to "348213051230990600",
         )
-        assertThat(CheckedToken.atCallback(short.token(claims), atA, keys, nonce, now)).isEqualTo(TokenAnswer.Refused(TokenAnswer.Why.UNKNOWN_KEY))
-        assertThat(CheckedToken.atCallback(current.token(claims), atA, keys, nonce, now)).isInstanceOf(TokenAnswer.Counts::class.java)
+        assertThat(CheckedToken.atCallback(short.token(claims), atA, keys, nonce, now, now)).isEqualTo(TokenAnswer.Refused(TokenAnswer.Why.UNKNOWN_KEY))
+        assertThat(CheckedToken.atCallback(current.token(claims), atA, keys, nonce, now, now)).isInstanceOf(TokenAnswer.Counts::class.java)
     }
 
     @Test

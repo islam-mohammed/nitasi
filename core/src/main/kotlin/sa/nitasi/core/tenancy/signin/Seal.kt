@@ -2,11 +2,15 @@ package sa.nitasi.core.tenancy.signin
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.Clock
+import java.time.Duration
+import java.util.Base64
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.KDF
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
+import javax.crypto.spec.HKDFParameterSpec
 
 /**
  * The core's session keys (docs/sign-in.md, "The check of a sign-in"). One seals. Two are accepted
@@ -14,16 +18,21 @@ import javax.crypto.spec.SecretKeySpec
  * first told to accept the new key as well, then to seal with it and still accept the old one, and
  * a shift later the old one is dropped.
  *
- * Whoever holds a key here could seal a session that names any tenant (known limit 3). The keys
- * come from the secrets store, are held by the core alone, and never appear in a log or a message.
+ * Nothing is sealed with a session key itself. Each kind of sealed text has a key of its own,
+ * derived from it with HKDF (RFC 5869), so that one kind never uses up another's share of what a key
+ * may seal ([Seal]). Whoever holds a session key could still seal a session that names any tenant
+ * (known limit 3). The keys come from the secrets store, are held by the core alone, and never
+ * appear in a log or a message.
  */
-internal class SessionKeys private constructor(
-    /** The key that every new cookie is sealed with. */
-    val sealing: SecretKey,
-    /** The keys that open a cookie: [sealing], and the other one if there is one. */
-    val accepted: List<SecretKey>,
-) {
-    override fun toString() = "SessionKeys(${accepted.size} accepted)"
+internal class SessionKeys private constructor(private val keys: List<ByteArray>) {
+
+    /** The key that seals what is [label]: derived from the first session key. */
+    fun sealing(label: String): SecretKey = derive(keys.first(), label)
+
+    /** The keys that open what is [label]: derived from each session key that is accepted, the sealing one first. */
+    fun accepted(label: String): List<SecretKey> = keys.map { derive(it, label) }
+
+    override fun toString() = "SessionKeys(${keys.size} accepted)"
 
     companion object {
 
@@ -34,9 +43,37 @@ internal class SessionKeys private constructor(
         fun of(sealing: ByteArray, alsoAccepted: ByteArray? = null): SessionKeys {
             require(sealing.size == KEY_BYTES && (alsoAccepted == null || alsoAccepted.size == KEY_BYTES)) { "A session key is $KEY_BYTES bytes" }
             require(alsoAccepted == null || !MessageDigest.isEqual(sealing, alsoAccepted)) { "The two session keys are the same key" }
-            val first = SecretKeySpec(sealing, "AES")
-            return SessionKeys(first, listOfNotNull(first, alsoAccepted?.let { SecretKeySpec(it, "AES") }))
+            return SessionKeys(listOfNotNull(sealing.copyOf(), alsoAccepted?.copyOf()))
         }
+
+        /**
+         * The keys as the settings hold them: each [KEY_BYTES] random bytes written in base64, the
+         * sealing one and, while the key is being changed, the other one. The message names the
+         * setting, never its value.
+         */
+        fun parse(sealing: String, sealingSetting: String, alsoAccepted: String?, alsoAcceptedSetting: String): SessionKeys {
+            fun bytes(text: String, setting: String): ByteArray {
+                val decoded = try {
+                    Base64.getDecoder().decode(text.trim())
+                } catch (_: IllegalArgumentException) {
+                    throw IllegalArgumentException("$setting is not written in base64")
+                }
+                require(decoded.size == KEY_BYTES) { "$setting must be $KEY_BYTES random bytes in base64 (openssl rand -base64 $KEY_BYTES)" }
+                return decoded
+            }
+            val also = alsoAccepted?.takeIf { it.isNotBlank() }?.let { bytes(it, alsoAcceptedSetting) }
+            return of(bytes(sealing, sealingSetting), also)
+        }
+
+        /** What every derivation is salted with: the same for every key, as RFC 5869 allows. */
+        private val SALT = "nitasi session keys v1".toByteArray(Charsets.UTF_8)
+
+        /** The AES-256 key for [label] under [key]. No two labels give the same key. */
+        private fun derive(key: ByteArray, label: String): SecretKey =
+            KDF.getInstance("HKDF-SHA256").deriveKey(
+                "AES",
+                HKDFParameterSpec.ofExtract().addIKM(key).addSalt(SALT).thenExpand("nitasi seal key\n$label".toByteArray(Charsets.UTF_8), KEY_BYTES),
+            )
     }
 }
 
@@ -52,12 +89,15 @@ internal class SessionKeys private constructor(
  * say which.
  *
  * How far it goes: with random nonces, one key should seal no more than 2^32 cookies (NIST SP
- * 800-38D). A session is sealed again every five minutes of use, so 5,000 staff at work around the
- * clock reach that in about eight years. The session key is changed far more often than that.
- * Step 5 also seals a cookie for each sign-in that someone starts, with the same key and as often
- * as a stranger asks; it must limit that rate or give that purpose a key of its own.
+ * 800-38D). Each purpose has a key of its own, derived from the session key ([SessionKeys]):
+ *
+ * - A session is sealed again every five minutes of use, so 5,000 staff at work around the clock
+ *   reach that in about eight years. The session key is changed far more often than that.
+ * - The cookie of a sign-in under way is sealed as often as anyone asks for a sign-in, a stranger
+ *   too. Its key changes every hour by itself ([HOUR]), so it would take more than a million
+ *   requests a second to reach the limit, and those seals never count against the sessions' key.
  */
-internal class Seal(private val keys: SessionKeys, private val random: SecureRandom = SecureRandom()) {
+internal class Seal(private val keys: SessionKeys, private val random: SecureRandom = SecureRandom(), private val clock: Clock = Clock.systemUTC()) {
 
     /** What a sealed text is for. One kind never opens as another. */
     enum class Purpose(val label: String) {
@@ -109,7 +149,7 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
     private fun seal(purpose: Purpose, address: String, content: ByteArray): String {
         val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
         val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.ENCRYPT_MODE, keys.sealing, GCMParameterSpec(TAG_BITS, nonce))
+        cipher.init(Cipher.ENCRYPT_MODE, keys.sealing(labelsOf(purpose).first()), GCMParameterSpec(TAG_BITS, nonce))
         cipher.updateAAD(binding(purpose, address))
         val sealed = Base64Url.encode(byteArrayOf(VERSION) + nonce + cipher.doFinal(content))
         // A browser drops a cookie that is too long, or cuts it. Better to fail here, where it shows.
@@ -122,7 +162,7 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
         val bytes = Base64Url.decode(sealed) ?: return null
         if (bytes.size < 1 + NONCE_BYTES + TAG_BITS / 8 || bytes[0] != VERSION) return null
         val binding = binding(purpose, address)
-        for (key in keys.accepted) {
+        for (key in labelsOf(purpose).flatMap(keys::accepted)) {
             try {
                 val cipher = Cipher.getInstance(CIPHER)
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, bytes, 1, NONCE_BYTES))
@@ -133,6 +173,19 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
             }
         }
         return null
+    }
+
+    /**
+     * The labels of the keys of [purpose], the one that seals now first. A session's key stays the
+     * same. The key of a sign-in under way is the key of the hour: what was sealed in the hour
+     * before still opens, which covers the few minutes that a sign-in takes, and nothing older.
+     */
+    private fun labelsOf(purpose: Purpose): List<String> = when (purpose) {
+        Purpose.SESSION -> listOf(purpose.label)
+        Purpose.SIGN_IN_UNDER_WAY -> {
+            val hour = Math.floorDiv(clock.instant().epochSecond, HOUR.seconds)
+            listOf("${purpose.label}/$hour", "${purpose.label}/${hour - 1}")
+        }
     }
 
     /**
@@ -150,5 +203,8 @@ internal class Seal(private val keys: SessionKeys, private val random: SecureRan
 
         /** A browser keeps about 4096 bytes for a cookie's name and value together. */
         const val LONGEST_SEALED_CHARS = 3800
+
+        /** How long one key of the sign-ins under way seals. */
+        val HOUR: Duration = Duration.ofHours(1)
     }
 }

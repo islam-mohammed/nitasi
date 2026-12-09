@@ -164,7 +164,14 @@ jobs:
               -e NITASI_REGISTER_DATABASES=shared:nitasi_shared_01,dedicated:nitasi_dedicated_01 \
               nitasi/core:amd64 "$command"
           done
+          # Sign-in (docs/sign-in.md, step 5): the core does not start without its settings. Zitadel
+          # is reached only when someone signs in, which this check does not do. The session key is
+          # made here for this job alone and never written down.
+          SESSION_KEY="$(openssl rand -base64 32)"
           docker run --detach --name app --network host --read-only --tmpfs /tmp --cap-drop ALL \
+            -e NITASI_ZITADEL_API_URL=http://localhost:8181 \
+            -e NITASI_SIGN_IN_ORIGIN='http://{host}:8180' -e NITASI_TENANT_ORIGIN='http://{host}:8080' \
+            -e NITASI_SIGN_IN_KEYS_DIR=/tmp/sign-in-keys -e NITASI_SESSION_KEY="$SESSION_KEY" \
             -e NITASI_CATALOGUE_DB_URL="$DB/nitasi_catalogue" \
             -e NITASI_CATALOGUE_DB_USER=nitasi_core_catalogue -e NITASI_CATALOGUE_DB_PASSWORD="$PASSWORD" \
             -e NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_USER=nitasi_core_shared_01 \
