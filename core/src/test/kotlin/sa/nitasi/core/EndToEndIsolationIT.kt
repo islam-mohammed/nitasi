@@ -25,6 +25,8 @@ import sa.nitasi.core.tenancy.signin.SignInPagesInTests
 import sa.nitasi.core.tenancy.web.RawHttp
 import sa.nitasi.core.tenancy.web.TEST_ENDPOINT_PROFILE
 import sa.nitasi.core.tenancy.web.TenantFromAddress
+import java.security.SecureRandom
+import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -99,6 +101,17 @@ internal class EndToEndIsolationIT(
                                 "values (?, ?, 'E2E-WARD-0', 'جناح تجريبي', 'Synthetic Ward', 'ward') returning id",
                             UUID::class.java, tenant.id.value, tenant.facility.value,
                         )!!
+                    }
+                }
+            }
+            // And a sign-out that its instance could not be told of, under a key that no session has.
+            listOf(cell.clinicA, cell.clinicB, cell.hospital).forEach { tenant ->
+                tenant.database.asOwner { owner ->
+                    owner.asTenant(tenant.id.value) {
+                        it.update(
+                            "insert into signed_out_session (tenant_id, token_hash, over_at) values (?, ?, now() + interval '1 day')",
+                            tenant.id.value, HexFormat.of().formatHex(ByteArray(32).also(SecureRandom()::nextBytes)),
+                        )
                     }
                 }
             }

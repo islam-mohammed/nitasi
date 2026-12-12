@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
 import sa.nitasi.core.tenancy.AccountId
 import sa.nitasi.core.tenancy.SignIn
+import sa.nitasi.core.tenancy.TenantId
 import sa.nitasi.core.tenancy.routing.CatalogueSnapshot
 import sa.nitasi.core.tenancy.web.BeforeSignIn
 import sa.nitasi.core.tenancy.web.TenantFromAddress
@@ -21,6 +22,8 @@ import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -137,10 +140,21 @@ private fun checkedWithKeys(keyLists: KeyLists, instance: InstanceOfAddress, che
  * This holds within one copy of the core. Where several copies serve one address, the gateway sends
  * the requests of one session to one copy (P1-29); otherwise a request that reaches another copy
  * with the old cookie is answered 401, and the web app sends the person to sign in.
+ *
+ * A sign-out that the instance could not be told of is the one thing that outlives this copy's
+ * memory: it is kept in the tenant's database ([SignedOutSessions]), where every copy finds it at
+ * the session's re-check, and told to the instance as soon as it answers (docs/sign-in.md, "Signing
+ * out while the instance cannot be reached").
  */
-internal class Rechecks(private val calls: InstanceCalls, private val keyLists: KeyLists, private val clock: Clock) {
+internal class Rechecks(
+    private val calls: InstanceCalls,
+    private val keyLists: KeyLists,
+    private val clock: Clock,
+    private val signedOutSessions: SignedOutSessions,
+) {
 
     private val log = LoggerFactory.getLogger(Rechecks::class.java)
+    private val security = LoggerFactory.getLogger(TenantFromAddress.SECURITY_LOG)
 
     /** What became of a session at its re-check. */
     sealed interface Outcome {
@@ -159,8 +173,23 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
     private val running = ConcurrentHashMap<String, CompletableFuture<Outcome>>()
     private val recent = ConcurrentHashMap<String, Kept>()
 
-    /** Re-checks [session] at [instance], or takes the answer that another request of the same session has just had. */
-    fun recheck(session: Session, instance: InstanceOfAddress): Outcome = once(session, instance) { ask(session, instance) }
+    /** Sign-outs that the instance has not been told of yet, by the key of the session signed out. */
+    private val untold = ConcurrentHashMap<String, Untold>()
+
+    /**
+     * Re-checks [session] at [instance], or takes the answer that another request of the same
+     * session has just had. A session recorded as signed out is ended without asking the instance
+     * whether it may go on; the instance is told of the sign-out instead.
+     */
+    fun recheck(session: Session, instance: InstanceOfAddress): Outcome = once(session, instance) {
+        val key = keyOf(session, instance)
+        if (signedOutSessions.holds(session.tenant, key, clock.instant())) {
+            tell(Untold(instance, session.refreshToken, key, session.over.plus(Session.CLOCK_DIFFERENCE)))
+            Outcome.Ended("signed out while its instance could not be told", signedOut = true)
+        } else {
+            ask(session, instance)
+        }
+    }
 
     /**
      * True if the person of [session] signed out at this copy of the core within the last
@@ -175,6 +204,9 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
      * waited for, and the session that a re-check gave is ended instead; while the core asks the
      * instance, a re-check that starts waits and then finds the session ended. Every session of the
      * chain is marked as signed out, so that this copy of the core refuses its cookie at once.
+     *
+     * If the instance cannot be told, every session of the chain is recorded as signed out in the
+     * tenant's database until it would be over anyway, and the instance is told later ([tellUntold]).
      */
     fun end(session: Session, instance: InstanceOfAddress): SignOut {
         val signedOut = Outcome.Ended("signed out", signedOut = true)
@@ -200,7 +232,13 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
                                     // Marked first: a re-check that starts from here on finds the session ended.
                                     keep(key, signedOut, SIGNED_OUT_KEPT)
                                     mine.complete(signedOut)
-                                    return signOut(current, instance)
+                                    val told = tellInstance(instance, current.refreshToken)
+                                    if (told.done) return SignOut(told.endedThere, told.withdrawn)
+                                    // The latest session of the chain is over last; a copy of the core whose clock is behind keeps it a little longer.
+                                    val overAt = chain.maxOf { it.over }.plus(Session.CLOCK_DIFFERENCE)
+                                    val recorded = record(current.tenant, chain.map { keyOf(it, instance) }, overAt)
+                                    untold.putIfAbsent(key, Untold(instance, told.refreshToken, key, overAt))
+                                    return SignOut(told.endedThere, told.withdrawn, recorded = recorded)
                                 }
                                 // A re-check finished just before: follow it on the next turn.
                                 mine.complete(earlier)
@@ -218,8 +256,57 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
         }
     }
 
-    /** What signing out did at the instance. */
-    data class SignOut(val endedThere: Boolean, val withdrawn: Boolean)
+    /**
+     * What signing out did at the instance. [recorded] is null when the instance was told, or there
+     * was nothing to tell it; otherwise whether the sign-out was kept in the tenant's database.
+     */
+    data class SignOut(val endedThere: Boolean, val withdrawn: Boolean, val recorded: Boolean? = null)
+
+    /**
+     * A sign-out that the instance has not been told of: [refreshToken] is the one that the instance
+     * still takes, if any does. Told until [overAt], when the session would be over anyway.
+     */
+    private class Untold(val instance: InstanceOfAddress, val refreshToken: String, val key: String, val overAt: Instant)
+
+    /** What the instance did when told of a sign-out. [done] if no refresh token of the session is left there; else [refreshToken] is the one to withdraw. */
+    private class Told(val endedThere: Boolean, val withdrawn: Boolean, val done: Boolean, val refreshToken: String)
+
+    /**
+     * Tells the instance of every sign-out that it has not been told of yet, until each session
+     * would be over anyway. Run in the background every [TELL_EVERY], and only in the copy of
+     * the core that knows of the sign-out; a copy that finds a recorded one at a re-check tells the
+     * instance itself.
+     */
+    fun tellUntold() {
+        untold.values.toList().forEach { pending ->
+            if (!clock.instant().isBefore(pending.overAt)) {
+                untold.remove(pending.key, pending)
+                log.info("A sign-out of {} was never told to the instance; its session is over now, and the instance drops its refresh token by itself", pending.instance)
+            } else {
+                tell(pending)
+            }
+        }
+    }
+
+    /** Tells the instance of [pending], and keeps it to try again later unless that is done. */
+    private fun tell(pending: Untold) {
+        val told = tellInstance(pending.instance, pending.refreshToken)
+        if (told.done) {
+            untold.remove(pending.key)
+            security.info("Told {} of a sign-out that it could not be told of before; its session ended there: {}", pending.instance, told.endedThere)
+        } else {
+            untold[pending.key] = Untold(pending.instance, told.refreshToken, pending.key, pending.overAt)
+        }
+    }
+
+    /** Records the sign-out of the sessions under [keys] in the tenant's database. False if it could not be. */
+    private fun record(tenant: TenantId, keys: List<String>, overAt: Instant): Boolean = try {
+        signedOutSessions.record(tenant, keys, overAt, clock.instant())
+        true
+    } catch (e: SignInUnavailable) {
+        security.warn("A sign-out at an instance that could not be told was not recorded for tenant {}; only this copy of the core refuses its cookie, for {} minutes: {}", tenant, SIGNED_OUT_KEPT.toMinutes(), e.message)
+        false
+    }
 
     private fun once(session: Session, instance: InstanceOfAddress, work: () -> Outcome): Outcome {
         val key = keyOf(session, instance)
@@ -311,15 +398,24 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
         }
     }
 
-    /** Signing out at the instance: its own session ended, and the refresh token withdrawn, which ending the session does not do. */
-    private fun signOut(session: Session, instance: InstanceOfAddress): SignOut =
-        when (val answer = calls.refresh(instance, session.refreshToken)) {
+    /**
+     * Signing out at the instance: its own session ended, and the refresh token withdrawn, which
+     * ending the session does not do. Done once no refresh token of the session is left there: the
+     * one the refresh gave is withdrawn, or the instance refused [refreshToken] itself.
+     */
+    private fun tellInstance(instance: InstanceOfAddress, refreshToken: String): Told =
+        when (val answer = calls.refresh(instance, refreshToken)) {
             is InstanceCalls.Answer.Tokens -> {
                 // The instance's own answer names its session; the core needs no check of its own to pass it back.
                 val ended = calls.endSession(instance, answer.idToken)
-                SignOut(ended, calls.revoke(instance, answer.refreshToken))
+                val withdrawn = calls.revoke(instance, answer.refreshToken)
+                Told(ended, withdrawn, done = withdrawn, refreshToken = answer.refreshToken)
             }
-            else -> SignOut(endedThere = false, withdrawn = calls.revoke(instance, session.refreshToken))
+            is InstanceCalls.Answer.Refused -> Told(endedThere = false, withdrawn = calls.revoke(instance, refreshToken), done = true, refreshToken = refreshToken)
+            is InstanceCalls.Answer.Unreachable -> {
+                val withdrawn = calls.revoke(instance, refreshToken)
+                Told(endedThere = false, withdrawn = withdrawn, done = withdrawn, refreshToken = refreshToken)
+            }
         }
 
     /** Who knows the refresh token of a session can find its re-check here; nobody else. */
@@ -338,6 +434,9 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
 
         /** How many re-checks in a row sign-out follows; a session re-checks once every five minutes. */
         private const val CHAIN = 4
+
+        /** How often the instance is told again of a sign-out that it could not be told of. */
+        val TELL_EVERY: Duration = Duration.ofSeconds(20)
     }
 }
 
@@ -345,7 +444,9 @@ internal class Rechecks(private val calls: InstanceCalls, private val keyLists: 
  * Sign-in and sign-out at the core (docs/sign-in.md, "How a sign-in works"), and the check of every
  * request after sign-in, with its re-check every five minutes.
  *
- * Nothing here binds a tenant or reads a tenant's database. The instance of a request always comes
+ * Nothing here binds a tenant or reads a tenant's database, but for one record: a sign-out that the
+ * instance could not be told of, which [SignedOutSessions] keeps in the database of the session's
+ * own tenant, at an address of that tenant only. The instance of a request always comes
  * from the request's own address through the catalogue ([InstanceOfAddress.of]); a session is made
  * only from a token that passed the check ([Session.begin]), and read only out of a cookie that the
  * core sealed ([SessionOfRequest]).
@@ -357,8 +458,10 @@ internal class SignInFlow(
     private val seal: Seal,
     private val calls: InstanceCalls,
     private val clock: Clock,
+    /** Where a sign-out that the instance could not be told of is kept, for every copy of the core. */
+    signedOutSessions: SignedOutSessions,
     private val random: SecureRandom = SecureRandom(),
-) : BeforeSignIn {
+) : BeforeSignIn, AutoCloseable {
 
     private val security = LoggerFactory.getLogger(TenantFromAddress.SECURITY_LOG)
     private val log = LoggerFactory.getLogger(SignInFlow::class.java)
@@ -367,7 +470,34 @@ internal class SignInFlow(
     private val underWayCookie = UnderWayCookie(tenantOrigin.secure)
     private val sessions = SessionOfRequest(SessionSeal(seal), sessionCookie, clock)
     private val keyLists = KeyLists(calls, clock)
-    private val rechecks = Rechecks(calls, keyLists, clock)
+    private val rechecks = Rechecks(calls, keyLists, clock, signedOutSessions)
+
+    /** Tells the instances of sign-outs that they could not be told of, once [startTellingUntold] has started it. */
+    private val background: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { work ->
+        Thread(work, "nitasi-sign-out").apply { isDaemon = true }
+    }
+
+    /** Starts telling the instances, every [Rechecks.TELL_EVERY], of sign-outs that they could not be told of when they happened. */
+    fun startTellingUntold() {
+        val every = Rechecks.TELL_EVERY.toMillis()
+        background.scheduleWithFixedDelay(
+            {
+                try {
+                    tellUntold()
+                } catch (e: Throwable) {
+                    log.error("Telling the instances of sign-outs failed; it runs again at its next turn", e)
+                }
+            },
+            every, every, TimeUnit.MILLISECONDS,
+        )
+    }
+
+    /** One turn of telling the instances of sign-outs that they could not be told of. */
+    fun tellUntold() = rechecks.tellUntold()
+
+    override fun close() {
+        background.shutdownNow()
+    }
 
     /** The check of a request after sign-in ([sa.nitasi.core.tenancy.SignInCheck]). */
     fun check(request: HttpServletRequest, response: HttpServletResponse): SignIn =
@@ -518,7 +648,14 @@ internal class SignInFlow(
             return
         }
         val done = rechecks.end(session, instance)
-        security.info("Signed out: {} at {}; the instance's session ended there: {}; the refresh token withdrawn: {}", session, instance.address, done.endedThere, done.withdrawn)
+        if (done.recorded == null) {
+            security.info("Signed out: {} at {}; the instance's session ended there: {}; the refresh token withdrawn: {}", session, instance.address, done.endedThere, done.withdrawn)
+        } else {
+            security.warn(
+                "Signed out: {} at {}, which could not be told; recorded in the tenant's database: {}. The core tells the instance when it answers",
+                session, instance.address, done.recorded,
+            )
+        }
     }
 
     /** How long the browser keeps the cookie of [session]: until it is over unless re-checked first, in whole seconds as the session counts them. */
