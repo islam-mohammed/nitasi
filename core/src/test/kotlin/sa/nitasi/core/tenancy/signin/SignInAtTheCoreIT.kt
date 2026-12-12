@@ -350,8 +350,9 @@ internal class SignInAtTheCoreIT(
         val browser = signedIn(cell.hospital)
         val session = sessionIn(browser)
 
-        asIfEarlier(browser, session, made = 1799, rechecked = 1799)
-        // Due for its re-check, and not over: the instance is asked and answers.
+        // Due for its re-check, and not over: the instance is asked and answers. The margin covers the
+        // time the instance takes: a session over by the time its answer comes gets no next session.
+        asIfEarlier(browser, session, made = 1780, rechecked = 1780)
         assertThat(browser.get(WHO).status).isEqualTo(200)
 
         asIfEarlier(browser, session, made = 1800, rechecked = 1800)
