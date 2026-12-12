@@ -896,7 +896,7 @@ Step 9 then tries each one that a request can reach again from the web address i
 | One connection reused by two tenants in turn: the second finds nothing of the first | `RoutingIT` | One clinic leaves a session setting, an open cursor, a prepared statement and a lock; the other is given the same connection |
 | Many requests at once for different tenants: each sees only its own rows | `RoutingIT`, `TenantFromAddressIT` | 120 requests for three tenants write and read, twelve at a time; the rows are then read in the databases themselves |
 | A dedicated tenant deliberately routed to another's database: reads find nothing, writes are refused | `RoutingIT` | The hospital sent to the clinics' database, and a clinic listed in a database that does not hold it |
-| Unknown address, token for another tenant, suspended tenant: refused as in the table above | `TenantFromAddressIT`, `TenantFromAddressBeforeSignInIT` | Each refusal reaches no code and writes nothing |
+| Unknown address, a session of another tenant, suspended tenant: refused as in the table above | `TenantFromAddressIT`, `TenantFromAddressBeforeSignInIT` | Each refusal reaches no code and writes nothing, with real sessions in every state (P1-02 step 6) |
 | A tenant created by the command | `CreateTenantIT` | Every tenant that is served is made by the command, one of them while the core runs |
 | A role that breaks R2, R4 or R5: the core refuses the database | `DatabaseRoleCheckIT`, `RoutingIT` | A hospital behind a login with a preset tenant is answered 503 until the login is put right |
 
@@ -912,7 +912,9 @@ failure leaves behind.
 that the real migrations and the real command built. Every request goes the way a user's request
 goes: to the core's own port with the customer's address as its host name, past the check at the
 door, through the binding and the routing, as the core's own login, to tables that PostgreSQL
-guards. Sign-in is a stand-in until P1-02; nothing else is.
+guards. Each request that is meant to get past the door carries a real session, signed in at the
+tenant's own Zitadel instance through the core's own sign-in; until P1-02 step 6 sign-in was a
+stand-in here ([sign-in.md](sign-in.md#the-tests-sign-in-for-real-as-built-step-6)).
 
 - The core has no screens yet, so the test adds a few addresses of its own (`IsolationProbes`).
   Some call the organisation module as a screen will. The others stand for code that forgets the
@@ -960,11 +962,17 @@ address and a first facility.
 - `tenants.assertEachClinicReadsOnlyItsOwnRows(table, ...)` is the check of each table, past the
   module's filter: each clinic reads the whole table with no filter and must be shown its own
   rows only. Both clinics must hold a row first, or the check fails.
-- `tenants.web(port)` sends a request to a tenant's address, signed in through the stand-in.
+- `tenants.web(port)` sends a request to a tenant's address with a real session of that address:
+  signed in at the tenant's own Zitadel instance through the core's own sign-in when first needed,
+  and kept for the run, so that the core re-checks it at the instance every five minutes as it does
+  for everyone (P1-02 step 6). `tenants.signedIn(port, tenant)` is a session of a test's own, to sign
+  out or to age. A module's code that needs the account that signed in is reached this way;
+  `bound { ... }` binds the tenant alone.
 - The cell is shared, so a test gives what it writes a code or name of its own, counts no rows
   that it did not write, and never changes the cell itself, the tenants' first facilities
-  included. A test that suspends a tenant, plants a fault or adds a database builds a
-  `TwoTenantCell` of its own, as `EndToEndIsolationIT` does.
+  included. A test that suspends a tenant, plants a fault, adds a database, deactivates or locks
+  an account, or signs out a kept session builds a `TwoTenantCell` of its own, as
+  `EndToEndIsolationIT` does.
 - `OrganisationInTheApplicationIT` is the first module test written on it, and the one to copy.
   `TwoTenantsSetupIT` tests the setup itself: that each check fails when it should.
 - The older tests of the tenancy and organisation modules keep their own cells (`ScratchCell`):

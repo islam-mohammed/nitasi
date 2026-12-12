@@ -8,6 +8,8 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.support.TransactionTemplate
 import sa.nitasi.core.tenancy.CurrentTenant
+import sa.nitasi.core.tenancy.SignInCheck
+import sa.nitasi.core.tenancy.web.TenancyWebConfiguration
 import java.util.UUID
 
 /**
@@ -20,6 +22,7 @@ internal class TwoTenantsSetupIT(
     @Autowired private val tenants: TwoTenantCell,
     @Autowired private val jdbc: JdbcTemplate,
     @Autowired private val transactions: TransactionTemplate,
+    @Autowired private val signInCheck: SignInCheck,
     @Value("\${local.server.port}") private val port: Int,
 ) {
 
@@ -73,15 +76,23 @@ internal class TwoTenantsSetupIT(
     }
 
     @Test
-    fun `a request at a tenant's address is served as that tenant, and one signed in as another is refused`() {
+    fun `a request at a tenant's address is served as that tenant with a real session, and another's session is refused there`() {
+        // The core's own check of a sign-in, not a stand-in: each session comes from a real sign-in.
+        assertThat(signInCheck.javaClass.name).startsWith(TenancyWebConfiguration::class.java.name)
         val web = tenants.web(port)
         listOf(clinicA, clinicB, hospital).forEach { tenant ->
             val served = web.get(tenant, "/api/test/who-am-i")
             assertThat(served.status).describedAs("%s", served).isEqualTo(200)
             assertThat(served.body).isEqualTo("bound=${tenant.id};database=${tenant.database.database};tenants=${tenant.id}")
         }
-        assertThat(web.get(clinicA, "/api/test/who-am-i", signedInAs = clinicB).status).isEqualTo(403)
+        // Another clinic's session does not open at this address; nor does the hospital's.
+        listOf(clinicB, hospital).forEach { other ->
+            val carried = web.get(clinicA, "/api/test/who-am-i", signedInAs = other)
+            assertThat(carried.status to carried.body).describedAs("%s", other).isEqualTo(401 to """{"error":"sign_in_required"}""")
+        }
         assertThat(web.get(clinicA, "/api/test/who-am-i", signedInAs = null).status).isEqualTo(401)
+        // Carried elsewhere by hand, the kept sessions are as they were.
+        assertThat(web.get(clinicB, "/api/test/who-am-i").status).isEqualTo(200)
         assertThat(web.post(clinicA, "/api/test/who-am-i").status).describedAs("only GET is answered there").isEqualTo(405)
     }
 

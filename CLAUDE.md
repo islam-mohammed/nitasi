@@ -134,11 +134,14 @@ system; see `docs/local-development.md`. Inside it, services are reached by name
   - `EndToEndIsolationIT` tries every table that has a `tenant_id` column, and fails until each
     of its tenants holds a row in a new one. Add that row where the class builds its cell.
   - The cell is shared by the whole run. Give what a test writes a code or name of its own, and
-    count no rows that the test did not write. Never suspend a tenant, plant a fault, or change
-    or switch off a tenant's first facility (`MAIN`); a test that needs that builds a
-    `TwoTenantCell` of its own.
+    count no rows that the test did not write. Never suspend a tenant, plant a fault, deactivate
+    or lock an account, sign out a kept session, or change or switch off a tenant's first facility
+    (`MAIN`); a test that needs that builds a `TwoTenantCell` of its own.
+  - A request through a tenant's address carries a real session: `tenants.web(port)` signs in at
+    the tenant's own Zitadel instance, as a person does, and keeps the session for the run. A test
+    never gives the core a sign-in of its own making (`NoPretendSignInRule`).
   - Put no `@ActiveProfiles`, `@TestPropertySource` or `@DynamicPropertySource` on such a class.
-    The first drops the stand-in for sign-in; the others start a second core.
+    The first drops the test endpoint; the others start a second core.
 - Country-specific rules (code sets, VAT, tooth numbering, gateways) belong in a country pack,
   never in a core module.
 

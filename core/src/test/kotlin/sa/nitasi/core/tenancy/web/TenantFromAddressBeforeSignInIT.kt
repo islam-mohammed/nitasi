@@ -67,7 +67,8 @@ internal class TenantFromAddressBeforeSignInIT(
         listOf(
             arrayOf(),
             arrayOf("Authorization: Bearer anything"),
-            arrayOf(testSignIn(cell.clinicA)),
+            // The header of the stand-in that the tests had until P1-02 step 6: nothing in the core reads it.
+            arrayOf("Authorization: Test ${cell.clinicA}"),
             arrayOf("Cookie: session=anything", "X-Tenant: ${cell.clinicA}"),
         ).forEach { headers ->
             listOf("/", "/api/anything", "/error", "/actuator/health").forEach { path ->

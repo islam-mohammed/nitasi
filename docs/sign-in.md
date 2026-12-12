@@ -1,9 +1,9 @@
 # Sign-in: who may act for a customer
 
-**Status: design of 2 December 2026, being built step by step. Steps 1 to 5 and 8 are built, each
+**Status: design of 2 December 2026, being built step by step. Steps 1 to 6 and 8 are built, each
 with an "as built" part below: the core signs people in and serves tenant data to a session it
-sealed. Steps 6 (the tests sign in for real everywhere) and 7 (the web app's sign-in journey) are
-not built yet. See [Build order](#build-order).**
+sealed, and every test that reaches tenant data signs in for real. Step 7 (the web app's sign-in
+journey) is not built yet. See [Build order](#build-order).**
 Task P1-02. The owner chose Zitadel as the identity server on 1 December 2026, and accepted the
 recommendation on each open point on 2 December 2026. Both are recorded under
 [Choosing the identity server](#choosing-the-identity-server) and [Decisions](#decisions).
@@ -422,11 +422,11 @@ are in [Sign-in at the core, as built (step 5)](#sign-in-at-the-core-as-built-st
 | Every 5 minutes of a session's use | On the next request the core re-checks: it uses the refresh token at the tenant's instance, checks the new tokens by the same rules, and seals the cookie again. If the instance refuses, the session ends and the request is answered 401 |
 | 30 minutes without use | The session has ended. The web app sends the person to sign in again, which is quick with a passkey |
 | 12 hours after sign-in | The session has ended, whatever its use |
-| The person signs out | The core clears the cookie and ends the session at the instance too |
-| An account is deactivated or locked | Refused at the next re-check, so within 5 minutes. Tried for a deactivated account in step 5; not yet for a locked one |
+| The person signs out | The core clears the cookie and ends the session at the instance too. If the instance cannot be reached then, the instance is not told ([known limit 14](#known-limits)) |
+| An account is deactivated or locked | Refused at the next re-check, so within 5 minutes. Tried for a deactivated account in step 5, and for a locked one in step 6 |
 | The instance's session is ended there by other means than Nitasi's sign-out | **Not seen by the core** (found in step 5): Zitadel goes on refreshing. [Known limit 12](#known-limits) |
 | The tenant is suspended or closed | Refused on the next request after the core's next reading of the catalogue, so within about a minute, whatever the session ([decision 8](#decisions)) |
-| The instance cannot be reached | No one can sign in, and a session cannot pass its next re-check, so signed-in staff are refused within 5 minutes (503, `sign_in_unavailable`). The session is kept, and goes on if the instance answers again before 30 minutes without a re-check have ended it. The core fails closed. [Known limit](#known-limits) 5 |
+| The instance cannot be reached | No one can sign in, and a session cannot pass its next re-check, so signed-in staff are refused within 5 minutes (503, `sign_in_unavailable`). The session is kept, and goes on if the instance answers again before 30 minutes without a re-check have ended it. The core fails closed. Tried against the real Zitadel in step 6. [Known limit](#known-limits) 5 |
 
 Zitadel's own lifetimes are set on each instance by the setup command to match: access and ID
 tokens 5 minutes (Zitadel's default is 12 hours), refresh tokens 30 minutes without use and 12
@@ -622,7 +622,106 @@ Tried through Zitadel's Session API with the sign-in pages' key, as step 4 did; 
 passkey, nor what the pages show for `prompt=login`, nor the `SameSite=Strict` cookie of a sign-in
 under way on the way back from the sign-in address; a locked account; the instance unreachable
 against the real Zitadel (the tests without a network cover it); several copies of the core;
-HTTPS, so neither `__Host-` nor `Secure` in a browser.
+HTTPS, so neither `__Host-` nor `Secure` in a browser. Step 6 closed the locked account and the
+unreachable instance ([below](#the-tests-sign-in-for-real-as-built-step-6)); the browser checks
+belong to step 7.
+
+### The tests sign in for real, as built (step 6)
+
+From step 6 no test gives the core a sign-in of its own making. The stand-in that P1-01 used
+(`testSignIn`, `INVALID_TEST_SIGN_IN`, `TestSignInConfiguration` and the `address-test` profile,
+by which a header named the tenant) is gone. Every test that starts the core runs it as it is
+built, with at most a test endpoint (`test-endpoint`), and reaches a tenant's data only with a
+session that the core sealed after a sign-in at that tenant's own Zitadel instance.
+
+**How a test signs in.** Without a browser, as step 5 did: the test does what Zitadel's sign-in
+pages do with their own key (`login-client`), checking the synthetic first administrator's
+password and authenticator code through the Session API, and what a browser does with the core's
+answers: `GET /api/sign-in/start`, the instance's authorisation request, the callback with its
+code. The core exchanges the code at the instance and checks the token by every rule, as for a
+person. `SignInPagesInTests` (one for the run) and `BrowserAt` in `SignInInTests.kt` hold this.
+
+- **Kept sessions.** Zitadel takes each authenticator code once, and a code lasts 30 seconds, so a
+  second sign-in of the same account can wait up to 30 seconds. `TwoTenantCell.web(port)` therefore
+  signs each address in once and keeps its session for the run, as a person's browser does
+  (`KeptSessions`). The core re-checks each kept session at the real instance every five minutes of
+  use, and the test's browser keeps the new cookie. A kept session is signed in afresh only when 25
+  minutes have passed since the core last gave it a cookie, before the core's own 30 minutes would
+  end it. A request that carries a session to another address, which no browser does, keeps
+  nothing of the answer.
+- **One check, several sessions.** A sign-in counts only if the person proved who they are after it
+  began, with a minute allowed between clocks (rule 14). So one check of the person at the instance
+  signs in every browser whose sign-in starts within that minute; the tests that need several
+  sessions of one account sign them in that way.
+- **Each authenticator is set up while its tenant is made** (`TwoTenantCell.createTenant`), so
+  that the first sign-in does not wait for a code the setup used.
+- **A session as it would be later** (30 minutes unused, 12 hours old, due for its re-check) is
+  the real session, with the instance's real refresh token, sealed again by hand with the cell's
+  session key with its times moved back (`TwoTenantCell.asIfEarlier`), as step 5 did. Only its
+  times are not real.
+- **A session that only a holder of the session key could make** (known limit 3): another
+  tenant's real session sealed for this address (`TwoTenantCell.sealedForAnotherAddress`). It is
+  how the tests reach the door's own comparison of the tenants (`wrong_tenant`), which a real
+  session can no longer reach: a real session does not open at another address.
+- **The build rule** `NoPretendSignInRule` names any test class through which Spring could be given
+  a sign-in check of the test's own: a component or configuration, a `@Bean` method or a hook
+  into the making of a context that refers to `SignInCheck` or `SignIn`, or a field that replaces
+  the check with a mock or a test bean. Planted examples show that it names each.
+- **Module code that needs the account** that signed in is reached through the address with a real
+  session. `SyntheticTenant.bound { ... }` binds the tenant alone, in the test's own process, as
+  the module tests always did; it binds no account.
+
+**What changed in the P1-01 tests.** `EndToEndIsolationIT`, `TenantFromAddressIT`,
+`TwoTenantsSetupIT` and every `@WithTwoTenants` test now sign in for real. A tenant that they
+need to go wrong is made whole by the command first, with its instance, so that its staff can sign
+in, and only then sent astray in the catalogue: the clinic listed in a database that does not hold
+it, the clinic whose database cannot be reached, the clinic still being set up. A session of
+another tenant, carried to an address, is now answered 401 (`sign_in_required`): it does not open
+there. The 403 `wrong_tenant` stays behind it, and is reached by the cookie above that only a
+holder of the session key could make. `TenantFromAddressIT` also signs in at the hospital's own
+domain, at the instance's sign-in address under that domain: the first real sign-in at an own
+domain, and that session does not open at the hospital's Nitasi address, nor the other way round.
+
+**New attempts across tenants with real sessions** (`EndToEndIsolationIT`, "a real session reaches
+no other tenant in any state"). Seven sessions of clinic A, each signed in for real, are tried at
+clinic A's own address, at clinic B's (the same database), at the hospital's (another database)
+and at an address that leads nowhere, with a read and with a write; each refusal reaches no code
+and writes nothing, and the databases are read afterwards past every barrier:
+
+| Clinic A's session | At clinic A's address | At clinic B's and the hospital's | Nowhere |
+| --- | --- | --- | --- |
+| Live | Served | 401 | 404 |
+| Signed out (a copy of the cookie taken before) | 401 at once | 401 | 404 |
+| 30 minutes without use | 401 | 401 | 404 |
+| 12 hours after its sign-in | 401 | 401 | 404 |
+| Its account deactivated at the instance | Served until its re-check is due (known limit 4), then 401 | 401 | 404 |
+| Its account locked at the instance | Served until its re-check is due, then 401 | 401 | 404 |
+| Its tenant suspended | 403 `tenant_not_active` | 401 | 404 |
+
+**Gaps of step 5 closed without a browser** (`SignInAtTheCoreIT`). The core's calls to Zitadel go
+through a relay that the test can cut (`ZitadelRelay`), a stand-in for the network inside the cell,
+so that the real Zitadel stays up for everything else on the machine:
+
+- *A locked account.* Locked at the instance during a session: the session goes on until its
+  re-check is due, and is then ended (401, cookie taken away); the instance refuses the refresh
+  token of a locked account. Carried to the hospital's address, the session does not open.
+  Unlocked, the person signs in again.
+- *Zitadel unreachable.* A session not yet due for its re-check goes on; one that is due is
+  answered 503 `sign_in_unavailable` with its cookie kept; a new sign-in starts but its callback
+  sends the browser to `/?sign-in=unavailable`. Once Zitadel answers again, the same cookie is
+  re-checked and goes on, with a new refresh token and the same session of the instance.
+- *Signing out while Zitadel is unreachable* takes the cookie away and this copy of the core
+  refuses a copy of it at once; but the instance is never told, and its refresh token still works
+  afterwards ([known limit 14](#known-limits)).
+
+**Run time.** Each cell now signs its tenants in at Zitadel, and `TenantFromAddressIT` builds a
+cell with five instances where it had none. What this added to the whole suite is in the pull
+request. The whole run, not only the making of each cell, now needs Zitadel up: the kept sessions
+are re-checked there every five minutes.
+
+**Not tested in step 6:** a real browser on the sign-in pages, so a passkey, what the pages show
+for `prompt=login`, and `SameSite` on the way back (step 7); sessions older than the run by real
+waiting rather than by times moved back; several copies of the core; HTTPS.
 
 ## Sign-in addresses, as built (step 2)
 
@@ -866,6 +965,16 @@ yet be changed after setup, except through Zitadel's own console, which customer
     the first copy has just replaced is refused (401), and the web app sends the person to sign in.
     Until the gateway sends each session's requests to one copy (P1-29), or the copies share the
     answers, a cell with several copies of the core will sometimes ask someone to sign in again.
+14. **Signing out while the instance cannot be reached does not reach the instance** (found in
+    step 6). The core takes the cookie away and answers 204, and the copy of the core that signed
+    the person out refuses a copy of that cookie for six minutes. But neither the instance's session
+    nor its refresh token can be ended, and the core does not try again later: the test shows the
+    refresh token still working once Zitadel answers. After the six minutes, a copy of the cookie
+    taken before the sign-out is re-checked like any other session, and goes on until 30 minutes
+    without use or its 12 hours. It needs a copy of the cookie and an outage of Zitadel at the
+    moment of signing out. Closing it would mean keeping such a session refused until the instance
+    can be told, or until the session would be over anyway; that is a change to step 5's sign-out,
+    left to the owner.
 
 ## How far it scales and what it costs to replace
 
@@ -887,9 +996,10 @@ yet be changed after setup, except through Zitadel's own console, which customer
   clinic B's address; clinic A's cookie sent to clinic B's address and to the hospital's; an account
   deactivated during a session; a session ended at the instance; a tenant suspended during a
   session; the instance stopped during a session.
-- **The P1-01 tests with real sign-in** (step 6): `testSignIn`, `INVALID_TEST_SIGN_IN` and
-  `TestSignInConfiguration` go, and `EndToEndIsolationIT`, `TenantFromAddressIT` and every
-  `@WithTwoTenants` test sign in for real, through the same setup that each module's tests use.
+- **The P1-01 tests with real sign-in** (step 6, [as built](#the-tests-sign-in-for-real-as-built-step-6)):
+  `testSignIn`, `INVALID_TEST_SIGN_IN` and `TestSignInConfiguration` are gone, and
+  `EndToEndIsolationIT`, `TenantFromAddressIT` and every `@WithTwoTenants` test sign in for real,
+  through the same setup that each module's tests use.
 - **The setup command** (step 3): every failure part-way leaves no instance served and no tenant
   open, as `CreateTenantIT` shows for the catalogue and the database today. Each instance has the
   settings of the table above, read back from Zitadel.

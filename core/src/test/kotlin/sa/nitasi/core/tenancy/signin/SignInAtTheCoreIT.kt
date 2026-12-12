@@ -16,6 +16,7 @@ import sa.nitasi.core.tenancy.routing.TenantRouting
 import sa.nitasi.core.tenancy.web.RawHttp
 import sa.nitasi.core.tenancy.web.TEST_ENDPOINT_PROFILE
 import sa.nitasi.core.tenancy.web.TenantFromAddress
+import sa.nitasi.migrate.SignInSettings
 import sa.nitasi.migrate.TestSignIn
 import java.net.URI
 import java.net.URLDecoder
@@ -26,14 +27,18 @@ import java.util.concurrent.Executors
 
 /**
  * Sign-in and sign-out at the core, against the real Zitadel of the developer machine or the
- * pipeline (docs/sign-in.md, "Tests that prove it", step 5). The core runs as it is built, with no
- * stand-in for sign-in: the only way to its tenants' data is a session that it sealed after a
- * sign-in at the tenant's own instance. The test does what a browser and Zitadel's sign-in pages do
- * ([BrowserAt], [SignInPagesInTests]).
+ * pipeline (docs/sign-in.md, "Tests that prove it", steps 5 and 6). The core runs as it is built,
+ * with no stand-in for sign-in: the only way to its tenants' data is a session that it sealed after
+ * a sign-in at the tenant's own instance. The test does what a browser and Zitadel's sign-in pages
+ * do ([BrowserAt], [SignInPagesInTests]).
+ *
+ * The core reaches Zitadel through a relay ([ZitadelRelay]) that a test can cut, to see what the
+ * core does when the real Zitadel cannot be reached. The sign-in pages reach it directly, as they
+ * do in the cell.
  *
  * Where a test needs a session as it would be minutes or hours later, it seals one by hand with the
- * cell's session key ([sealedByHand]), with the real refresh token in it, so that the instance is
- * asked as it would be then.
+ * cell's session key ([TwoTenantCell.asIfEarlier]), with the real refresh token in it, so that the
+ * instance is asked as it would be then.
  */
 @Tag("integration")
 @ActiveProfiles(TEST_ENDPOINT_PROFILE)
@@ -45,27 +50,32 @@ internal class SignInAtTheCoreIT(
 
     companion object {
         private val cell = TwoTenantCell("signin")
-        private val pages = SignInPagesInTests()
+        private val pages = SignInPagesInTests.shared
+        private val relay = ZitadelRelay(TestSignIn.settings().apiUrl)
 
         @JvmStatic
         @DynamicPropertySource
         fun pointTheCoreAtTheCell(registry: DynamicPropertyRegistry) {
             cell.create()
             cell.pointTheCoreAt(registry)
+            registry.add(SignInSettings.API_URL) { relay.url }
         }
 
         @JvmStatic
         @AfterAll
-        fun removeCell() = cell.remove()
+        fun removeCell() {
+            relay.close()
+            cell.remove()
+        }
 
         private const val WHO = "/api/test/who-signed-in"
     }
 
-    private val sessionCookie get() = SessionCookie(cell.tenantOrigin.secure).name
+    private val sessionCookie get() = cell.sessionCookie
     private val underWayCookie get() = UnderWayCookie(cell.tenantOrigin.secure).name
     private val signInOrigin = TestSignIn.settings().signInOrigin
 
-    private fun browserAt(tenant: SyntheticTenant) = BrowserAt(port, tenant.address, cell.tenantOrigin.of(tenant.address))
+    private fun browserAt(tenant: SyntheticTenant) = cell.browserAt(port, tenant)
 
     private fun query(uri: URI): Map<String, String> =
         uri.rawQuery.split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) }
@@ -78,34 +88,23 @@ internal class SignInAtTheCoreIT(
     }
 
     /** A whole sign-in in [browser] as [tenant]'s first administrator, with [session] of the instance (by default, one that checked them just now). */
-    private fun signIn(browser: BrowserAt, tenant: SyntheticTenant, session: InstanceSession = pages.checkedSession(tenant)): RawHttp.Response {
-        val authRequest = pages.authorize(start(browser).toString())
-        return browser.get(pathOf(pages.finish(tenant, authRequest, session)))
-    }
+    private fun signIn(browser: BrowserAt, tenant: SyntheticTenant, session: InstanceSession = pages.checkedSession(tenant)): RawHttp.Response =
+        pages.signIn(browser, tenant, session)
 
-    private fun signedIn(tenant: SyntheticTenant): BrowserAt = browserAt(tenant).also { browser ->
-        val back = signIn(browser, tenant)
-        assertThat(back.status).describedAs("the callback: %s", back).isEqualTo(303)
-        assertThat(back.header("location")).isEqualTo("/")
+    private fun signedIn(tenant: SyntheticTenant): BrowserAt = cell.signedIn(port, tenant).also { browser ->
         assertThat(browser.cookies).containsOnlyKeys(sessionCookie)
     }
 
     /** The session that [browser] holds, opened with the cell's session key. */
-    private fun sessionIn(browser: BrowserAt): Session {
-        val opened = Seal(SessionKeys.of(cell.sessionKey)).open(Seal.Purpose.SESSION, browser.address, browser.cookies.getValue(sessionCookie))
-        return Session.read(opened!!)!!
-    }
+    private fun sessionIn(browser: BrowserAt): Session = cell.sessionIn(browser)
 
     /** [session] as it would be if it had been made [made] seconds ago and last re-checked [rechecked] seconds ago, sealed into [browser]'s cookie. */
-    private fun asIfEarlier(browser: BrowserAt, session: Session, made: Long, rechecked: Long) {
-        val now = Instant.now().epochSecond
-        @Suppress("UNCHECKED_CAST")
-        val written = json.readValue(session.write(), LinkedHashMap::class.java) as LinkedHashMap<String, Any>
-        written["made"] = now - made
-        written["rechecked"] = now - rechecked
-        written["ends"] = now - made + Session.LONGEST.seconds
-        browser.cookies[sessionCookie] = sealedByHand(cell.sessionKey, "session", browser.address, json.writeValueAsBytes(written))
-    }
+    private fun asIfEarlier(browser: BrowserAt, session: Session, made: Long, rechecked: Long) = cell.asIfEarlier(browser, session, made, rechecked)
+
+    /** The instance of [tenant]'s address, and the core's calls to Zitadel as the core makes them, past the relay. */
+    private fun callsAt(tenant: SyntheticTenant): Pair<InstanceOfAddress, ZitadelInstanceCalls> =
+        InstanceOfAddress.of(routing.catalogue.snapshot!!, tenant.address, signInOrigin)!! to
+            ZitadelInstanceCalls(TestSignIn.settings().apiUrl, cell.tenantOrigin, ApplicationKeys(cell.signInKeys), Clock.systemUTC())
 
     private fun assertSignInRequired(answer: RawHttp.Response) {
         assertThat(answer.status).describedAs("%s", answer).isEqualTo(401)
@@ -232,6 +231,89 @@ internal class SignInAtTheCoreIT(
     }
 
     @Test
+    fun `a session ends at its re-check once the account is locked at the instance, at its own address as at another`() {
+        val browser = signedIn(cell.clinicA)
+        val session = sessionIn(browser)
+        // A session of the same account at the hospital's address is no way round it: it does not open there.
+        val carried = cell.browserAt(port, cell.hospital).apply { cookies.putAll(browser.cookies) }
+        pages.lock(cell.clinicA)
+        try {
+            // Until the re-check is due, the session goes on (known limit 4).
+            assertThat(browser.get(WHO).status).isEqualTo(200)
+            assertSignInRequired(carried.get(WHO))
+            asIfEarlier(browser, session, made = 301, rechecked = 301)
+            assertSignInRequired(browser.get(WHO))
+            assertThat(browser.cookies).isEmpty()
+            // The instance refuses the refresh token of a locked account.
+            val (instance, calls) = callsAt(cell.clinicA)
+            assertThat(calls.refresh(instance, session.refreshToken)).isInstanceOf(InstanceCalls.Answer.Refused::class.java)
+        } finally {
+            pages.unlock(cell.clinicA)
+        }
+        // Unlocked, the person signs in again.
+        assertThat(signedIn(cell.clinicA).get(WHO).status).isEqualTo(200)
+    }
+
+    @Test
+    fun `when the instance cannot be reached nobody signs in, a session due for its re-check is refused and kept, and it goes on once the instance answers`() {
+        // One check of the person at the instance signs in both browsers, and the newcomer below.
+        val checked = pages.checkedSession(cell.hospital)
+        val browser = cell.signedIn(port, cell.hospital, session = checked)
+        val fresh = cell.signedIn(port, cell.hospital, session = checked)
+        val session = sessionIn(browser)
+        asIfEarlier(browser, session, made = 301, rechecked = 301)
+        val due = browser.cookies.getValue(sessionCookie)
+        relay.cut()
+        try {
+            // Not yet due: no need to ask, so the session goes on.
+            assertThat(fresh.get(WHO).status).isEqualTo(200)
+
+            // Due: refused, and the cookie kept for when the instance answers again.
+            val refused = browser.get(WHO)
+            assertThat(refused.status to refused.body).isEqualTo(503 to """{"error":"sign_in_unavailable"}""")
+            assertThat(refused.headers["set-cookie"]).isNull()
+            assertThat(browser.cookies.getValue(sessionCookie)).isEqualTo(due)
+
+            // A new sign-in starts (the core needs nothing from the instance for that), and its callback cannot exchange the code.
+            val newcomer = browserAt(cell.hospital)
+            val back = signIn(newcomer, cell.hospital, checked)
+            assertThat(back.status).isEqualTo(303)
+            assertThat(back.header("location")).isEqualTo("/?sign-in=unavailable")
+            assertThat(newcomer.cookies).isEmpty()
+        } finally {
+            relay.restore()
+        }
+        val again = browser.get(WHO)
+        assertThat(again.status).describedAs("%s", again).isEqualTo(200)
+        assertThat(sessionIn(browser).refreshToken).isNotEqualTo(session.refreshToken)
+        assertThat(sessionIn(browser).instanceSession).isEqualTo(session.instanceSession)
+    }
+
+    @Test
+    fun `signing out while the instance cannot be reached takes the cookie away, and leaves the instance's refresh token alive - on record`() {
+        val browser = signedIn(cell.clinicB)
+        val session = sessionIn(browser)
+        val copy = browserAt(cell.clinicB).apply { cookies.putAll(browser.cookies) }
+        relay.cut()
+        try {
+            val out = browser.post(TenantFromAddress.SIGN_OUT_PATH)
+            assertThat(out.status).isEqualTo(204)
+            assertThat(browser.cookies).isEmpty()
+            // This copy of the core refuses a copy of the cookie at once.
+            assertSignInRequired(copy.get(WHO))
+        } finally {
+            relay.restore()
+        }
+        // But the instance was never told: the refresh token still works there. Once this copy of the
+        // core stops refusing the cookie (six minutes) a copy taken before sign-out would be re-checked
+        // and go on. Recorded in docs/sign-in.md (known limit 14); if this changes, change the text.
+        val (instance, calls) = callsAt(cell.clinicB)
+        val answer = calls.refresh(instance, session.refreshToken)
+        assertThat(answer).isInstanceOf(InstanceCalls.Answer.Tokens::class.java)
+        calls.revoke(instance, (answer as InstanceCalls.Answer.Tokens).refreshToken)
+    }
+
+    @Test
     fun `signing out ends the session at the core and at the instance`() {
         val browser = signedIn(cell.clinicA)
         val session = sessionIn(browser)
@@ -252,8 +334,7 @@ internal class SignInAtTheCoreIT(
         // The instance's own session is gone, so its sign-in pages would ask again.
         assertThat(pages.sessionExists(cell.clinicA, session.instanceSession)).isFalse()
         // And its refresh token is withdrawn, which ending that session does not do (found in step 5).
-        val instance = InstanceOfAddress.of(routing.catalogue.snapshot!!, cell.clinicA.address, signInOrigin)!!
-        val calls = ZitadelInstanceCalls(TestSignIn.settings().apiUrl, cell.tenantOrigin, ApplicationKeys(cell.signInKeys), Clock.systemUTC())
+        val (instance, calls) = callsAt(cell.clinicA)
         assertThat(calls.refresh(instance, session.refreshToken)).isInstanceOf(InstanceCalls.Answer.Refused::class.java)
 
         // A copy of the cookie taken before is refused at its next re-check.
