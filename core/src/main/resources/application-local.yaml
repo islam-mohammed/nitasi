@@ -27,6 +27,13 @@ NITASI_SIGN_IN_ORIGIN: "http://{host}:8180"
 NITASI_TENANT_ORIGIN: "http://{host}:8080"
 NITASI_SIGN_IN_KEYS_DIR: ../local/generated/sign-in-keys
 
+# The core listens here on a developer machine. Port 8080, which every tenant's address uses and
+# where each tenant's sign-in pages send the browser back, is the web app's development server,
+# which passes /api on to this port as the cell's gateway will (docs/local-development.md, "The web
+# app"). The health endpoints keep port 8081.
+server:
+  port: 8090
+
 spring:
   config:
     # The session key (NITASI_SESSION_KEY) is never written in a file of the repository. The
