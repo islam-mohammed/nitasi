@@ -584,9 +584,13 @@ internal class EndToEndIsolationIT(
      * either, and nothing is written anywhere.
      */
     private fun assertAnswered(browser: BrowserAt, atOwn: Expected, code: String) {
-        val own = browser.get("$P/facilities")
-        assertThat(own.status).describedAs("at its own address: %s", own).isEqualTo(atOwn.status)
-        if (atOwn.code != null) assertThat(own.body).isEqualTo("""{"error":"${atOwn.code}"}""")
+        if (atOwn.status == 200) {
+            val own = browser.get("$P/facilities")
+            assertThat(own.status).describedAs("at its own address: %s", own).isEqualTo(200)
+        } else {
+            // Refused at the door itself, before any code: not by a line further in.
+            assertRefusedAtTheDoor(atOwn.status, atOwn.code) { browser.get("$P/facilities") }
+        }
         val carried = browser.cookieLine()
         listOf(clinicB.address to signInRequired, hospital.address to signInRequired, "nobody.${cell.baseDomain}" to nowhere).forEach { (address, expected) ->
             assertRefusedAtTheDoor(expected.status, expected.code) { RawHttp.get(port, address, "$P/facilities", *carried) }
