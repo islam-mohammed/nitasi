@@ -1,8 +1,12 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderOnly, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { languages, messagesFor, type Language } from './i18n';
+
+/** Renders as main.tsx does: under StrictMode, which runs the first effects twice in development. */
+const render = (ui: ReactNode) => renderOnly(<StrictMode>{ui}</StrictMode>);
 
 /** The core as the web app sees it, standing in for what each path answers. */
 type Answer = { status: number; body?: unknown } | 'no answer';
@@ -47,7 +51,7 @@ afterEach(() => {
 /** The notice that the screen shows under [title], read as a status. */
 async function noticeTitled(title: string): Promise<HTMLElement> {
   const notice = (await screen.findByText(title)).closest<HTMLElement>('[role=status]');
-  if (!notice) throw new Error(`"" is not in a notice`);
+  if (!notice) throw new Error(`"${title}" is not in a notice`);
   return notice;
 }
 

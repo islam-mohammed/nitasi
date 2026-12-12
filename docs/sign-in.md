@@ -624,7 +624,8 @@ under way on the way back from the sign-in address; a locked account; the instan
 against the real Zitadel (the tests without a network cover it); several copies of the core;
 HTTPS, so neither `__Host-` nor `Secure` in a browser. Step 6 closed the locked account and the
 unreachable instance ([below](#the-tests-sign-in-for-real-as-built-step-6)); the browser checks
-belong to step 7.
+belong to step 7, which checked `prompt=login` and the cookie on the way back
+([below](#found-in-a-real-browser-step-7)).
 
 ### The tests sign in for real, as built (step 6)
 
@@ -799,6 +800,52 @@ image, on the same host.
   failed sign-out keeps the person signed in, that the reason is taken off the address, the return
   to the tab, trying again, the keyboard, and a browser that keeps nothing.
 - `SignedInControllerTest`: the answer, `no-store`, and a refusal where nobody signed in.
+- The app's tests render it under React's `StrictMode`, as `main.tsx` does. It runs the first
+  effects twice in development, which once lost the reason a sign-in came back with (found in the
+  browser, below).
+
+### Found in a real browser, step 7
+
+Checked on 12 December 2026 in the desktop app's browser (Chromium) against the local core,
+Zitadel 4.21 and its login app, at a synthetic tenant's address
+(`demo-clinic-d.nitasi.localhost:8080`, made with `create-tenant` and an invitation):
+
+- **A first administrator's enrolment through the invitation works.** The link opens "Verify user"
+  with the code filled in; then the choice of password or passkey, the password, and a second
+  factor that cannot be skipped (authenticator app or security key). An authenticator app was set
+  up; Zitadel then asked for a code from it before "Welcome", so the first sign-in shows two
+  factors too.
+- **The `SameSite=Strict` cookie of a sign-in under way survives the way back.** The sign-in
+  address (`*.login.nitasi.localhost`) is in the same site as the tenant's address, as decision 2
+  intends, so the browser sent the cookie with the callback, and the core let the sign-in count.
+  A callback with a made-up `state` came back to `/?sign-in=failed`.
+- **`prompt=login` asks for everything again.** With a Zitadel session a minute old from the
+  enrolment, the pages still asked for the username, the password and a code from the
+  authenticator app. No "choose an account" step appeared.
+- **The language: Zitadel's own choice wins over `ui_locales`.** The core sends `ui_locales=ar` or
+  `en` (checked). The first sign-in showed Zitadel's pages in Arabic. Once English had been chosen
+  on Zitadel's pages, every later sign-in showed them in English, also when the web app asked for
+  Arabic. A person who switches language on Zitadel's pages keeps that choice there. Worth knowing
+  for P1-04 or a later look at the login app's settings; the web app's own pages follow the
+  person's choice in Nitasi.
+- The journey, in Arabic and in English: the sign-in screen, "Sign in", back signed in with the
+  customer's name and the account, sign-out (204, then 401 with `no-store`), and "Your session
+  ended" when the person comes back to the tab after the session ended at the core (ended there by
+  a sign-out the page did not know of, in place of 30 minutes' wait). Light and dark, desktop and
+  phone width (375 px, nothing wider than the screen), and "Sign out" by keyboard with a visible
+  focus ring.
+- **One fault, fixed:** the reason on the way back (`/?sign-in=failed`) was taken off the address
+  and then lost, because `StrictMode` loads twice in development and the second load showed the
+  plain screen. The reason is now kept until the person acts, and the tests run under
+  `StrictMode`.
+
+**Not tested in step 7:** a passkey (the desktop app's browser would hand it to Windows Hello,
+which needs the person at the machine); a session that ends by itself after 30 minutes or 12 hours
+(the core's tests cover the limits; the web app was shown an ended session as above); a locked
+account; `/?sign-in=unavailable` from a Zitadel that is really down (the screen is tested with a
+stand-in); a suspended tenant after sign-in in a browser (before sign-in it was checked); Safari and
+Firefox; a screen reader; HTTPS, so neither `__Host-` nor `Secure` in a browser; the cell's gateway,
+which does not exist yet (P1-29).
 
 ## Sign-in addresses, as built (step 2)
 

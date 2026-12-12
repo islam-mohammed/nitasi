@@ -83,10 +83,10 @@ export function useSignInJourney(navigate: (address: string) => void): Journey {
   }, []);
 
   const load = useCallback(async () => {
-    // Read once: React may run the first effect twice in development.
+    // Read once and kept until the person acts: React runs the first effect twice in development,
+    // and the later of the two loads decides the screen.
     if (noticeOnArrival.current === undefined) noticeOnArrival.current = takeNoticeFromAddress();
     const fromAddress = noticeOnArrival.current;
-    noticeOnArrival.current = null;
     const wasSignedIn = recall(SIGNED_IN) !== null;
     const [pageAnswer, signedIn] = await Promise.all([askSignInPage(), askSignedIn()]);
     if (pageAnswer.kind === 'ok') setPage(pageAnswer.value);
@@ -125,6 +125,7 @@ export function useSignInJourney(navigate: (address: string) => void): Journey {
 
   const startSignIn = useCallback(
     (language: Language) => {
+      noticeOnArrival.current = null;
       setScreen((now) => (now.name === 'signIn' ? { ...now, starting: true } : now));
       navigate(startAddress(language));
     },
