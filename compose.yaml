@@ -93,7 +93,7 @@ services:
       start_period: 120s
 
   zitadel:
-    image: ghcr.io/zitadel/zitadel:v4.21.0
+    image: ghcr.io/zitadel/zitadel:v4.22.0
     # Creates its tables on first start, then serves. It reads the master key from ZITADEL_MASTERKEY.
     command: ["start-from-init", "--masterkeyFromEnv"]
     environment:
