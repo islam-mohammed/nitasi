@@ -16,14 +16,15 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.support.TransactionTemplate
 import sa.nitasi.core.TestDatabases.use
-import sa.nitasi.core.organisation.FacilityId
 import sa.nitasi.core.organisation.OrganisationDirectory
 import sa.nitasi.core.tenancy.NoTenantBound
 import sa.nitasi.core.tenancy.routing.TenantRouting
-import sa.nitasi.core.tenancy.web.ADDRESS_TEST_PROFILE
-import sa.nitasi.core.tenancy.web.INVALID_TEST_SIGN_IN
+import sa.nitasi.core.tenancy.signin.BrowserAt
+import sa.nitasi.core.tenancy.signin.Session
+import sa.nitasi.core.tenancy.signin.SignInPagesInTests
 import sa.nitasi.core.tenancy.web.RawHttp
-import sa.nitasi.core.tenancy.web.testSignIn
+import sa.nitasi.core.tenancy.web.TEST_ENDPOINT_PROFILE
+import sa.nitasi.core.tenancy.web.TenantFromAddress
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -33,15 +34,16 @@ import java.util.concurrent.Executors
  * from the web address inwards. Every request here goes the way a user's request goes: to the
  * core's own port with the customer's address as its host name, past the check at the door,
  * through the binding and the routing, as the core's own login, to tables that PostgreSQL guards,
- * and back. Sign-in is a stand-in until P1-02; nothing else is.
+ * and back. Each request that is meant to get past the door carries a real session, signed in at
+ * the tenant's own Zitadel instance through the core's own sign-in (P1-02 step 6). Nothing is a
+ * stand-in.
  *
- * The cell is built by the real migrations, and every tenant that is served by the real command
- * that creates a customer: two synthetic clinics in a shared database and a synthetic hospital in
- * a dedicated one. Each is given a department as well, so that every table holds something of
- * each tenant for the others not to find. Three more tenants are planted to go wrong: a clinic
- * that is written into the catalogue by hand, in a database which does not hold it; a hospital in
- * a database whose login for the core breaks rule R5; and, in one test, the hospital deliberately
- * sent to the clinics' database.
+ * The cell is built by the real migrations, and every tenant by the real command that creates a
+ * customer: two synthetic clinics in a shared database and a synthetic hospital in a dedicated
+ * one. Each is given a department as well, so that every table holds something of each tenant for
+ * the others not to find. Three more tenants are planted to go wrong: a clinic that the catalogue
+ * sends to a database which does not hold it; a hospital in a database whose login for the core
+ * breaks rule R5; and, in one test, the hospital deliberately sent to the clinics' database.
  *
  * The attempts with SQL read every table that has a `tenant_id` column, as the database lists
  * them. A table that a later module adds is tried with no change here, and the class fails until
@@ -54,7 +56,7 @@ import java.util.concurrent.Executors
  * keep meeting on the same connection, and it reads the catalogue only when a test tells it to.
  */
 @Tag("integration")
-@ActiveProfiles(ADDRESS_TEST_PROFILE, ISOLATION_TEST_PROFILE)
+@ActiveProfiles(TEST_ENDPOINT_PROFILE, ISOLATION_TEST_PROFILE)
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = ["nitasi.tenancy.pool-maximum-size=2", "nitasi.tenancy.catalogue-refresh=1h"],
@@ -72,7 +74,7 @@ internal class EndToEndIsolationIT(
         private val cell = TwoTenantCell("e2e")
         private const val P = IsolationProbes.PATH
 
-        /** Listed in the shared database, which holds no row for it. */
+        /** Made by the command in a database of its own, then listed in the shared database, which holds no row for it. */
         private lateinit var lost: SyntheticTenant
 
         /** A hospital in a database of its own, whose login for the core has a tenant preset (rule R5). */
@@ -101,11 +103,10 @@ internal class EndToEndIsolationIT(
                 }
             }
 
-            val lostId = scratch.addTenant("clinic-lost", scratch.shared, scratch.sharedId, "shared", "عيادة تائهة", "Synthetic Lost Clinic", inItsDatabase = false)
-            val lostAddress = "clinic-lost.${cell.baseDomain}"
-            scratch.addAddress(lostAddress, lostId)
-            // It has no facility anywhere: the ID names nothing.
-            lost = SyntheticTenant("clinic-lost", lostId, lostAddress, FacilityId(UUID.randomUUID()), scratch.shared)
+            // Made whole by the command, with its instance and first administrator, so that its staff
+            // sign in for real; then the catalogue sends it to the shared database, which holds nothing of it.
+            lost = cell.createTenant("clinic-lost", cell.addDedicatedDatabase("d3"), "عيادة تائهة", "Synthetic Lost Clinic")
+            scratch.catalogue.asOwner { it.update("update tenant set database_id = ?, database_kind = 'shared' where id = ?", scratch.sharedId, lost.id.value) }
 
             databaseWithABrokenLogin = cell.addDedicatedDatabase("d2")
             behindABrokenLogin = cell.createTenant("hospital-d", databaseWithABrokenLogin, "مستشفى تجريبي د", "Synthetic Hospital D")
@@ -531,17 +532,25 @@ internal class EndToEndIsolationIT(
     @Test
     fun `a request refused at the door reaches no code and writes nothing`() {
         fun add(code: String, at: SyntheticTenant, signedInAs: SyntheticTenant?) = web.post(at, "$P/facilities?code=$code", signedInAs = signedInAs)
-        fun addAt(host: String, code: String, signIn: String) = RawHttp.request(port, "POST", host, "$P/facilities?code=$code", "", "Origin: ${cell.tenantOrigin.of(host)}", signIn)
+        fun addAt(host: String, code: String, vararg headers: String) = RawHttp.request(port, "POST", host, "$P/facilities?code=$code", "", "Origin: ${cell.tenantOrigin.of(host)}", *headers)
+        val ofA = web.browser(clinicA).sessionCookie!!
 
         assertRefusedAtTheDoor(401, "sign_in_required") { add("E2E-DOOR-1", clinicA, signedInAs = null) }
-        assertRefusedAtTheDoor(401, "sign_in_required") { addAt(clinicA.address, "E2E-DOOR-2", INVALID_TEST_SIGN_IN) }
-        // A sign-in for another tenant: the other clinic of the same database, and across databases both ways.
-        assertRefusedAtTheDoor(403, "wrong_tenant") { add("E2E-DOOR-3", clinicA, signedInAs = clinicB) }
-        assertRefusedAtTheDoor(403, "wrong_tenant") { add("E2E-DOOR-4", hospital, signedInAs = clinicA) }
-        assertRefusedAtTheDoor(403, "wrong_tenant") { add("E2E-DOOR-5", clinicA, signedInAs = hospital) }
-        // An address that leads nowhere, whatever the sign-in.
-        assertRefusedAtTheDoor(404, null) { addAt("nobody.${cell.baseDomain}", "E2E-DOOR-6", testSignIn(clinicA.id)) }
-        assertRefusedAtTheDoor(404, null) { addAt("localhost", "E2E-DOOR-7", testSignIn(clinicA.id)) }
+        // A cookie that the core did not seal as it is: clinic A's own, with one letter changed.
+        val changed = ofA.substring(0, 20) + (if (ofA[20] == 'A') 'B' else 'A') + ofA.substring(21)
+        assertRefusedAtTheDoor(401, "sign_in_required") { addAt(clinicA.address, "E2E-DOOR-2", "Cookie: ${cell.sessionCookie}=$changed") }
+        // A real session of another tenant, carried by hand: the other clinic of the same database, and
+        // across databases both ways. It was sealed for its own address and does not open at another.
+        assertRefusedAtTheDoor(401, "sign_in_required") { add("E2E-DOOR-3", clinicA, signedInAs = clinicB) }
+        assertRefusedAtTheDoor(401, "sign_in_required") { add("E2E-DOOR-4", hospital, signedInAs = clinicA) }
+        assertRefusedAtTheDoor(401, "sign_in_required") { add("E2E-DOOR-5", clinicA, signedInAs = hospital) }
+        // What only a holder of the session key could make (known limit 3): clinic B's real session
+        // sealed for clinic A's address. The binding compares the tenants and refuses it.
+        val ofB = cell.sessionIn(web.browser(clinicB))
+        assertRefusedAtTheDoor(403, "wrong_tenant") { addAt(clinicA.address, "E2E-DOOR-9", cell.sealedForAnotherAddress(ofB, clinicA.address)) }
+        // An address that leads nowhere, whatever the session.
+        assertRefusedAtTheDoor(404, null) { addAt("nobody.${cell.baseDomain}", "E2E-DOOR-6", "Cookie: ${cell.sessionCookie}=$ofA") }
+        assertRefusedAtTheDoor(404, null) { addAt("localhost", "E2E-DOOR-7", "Cookie: ${cell.sessionCookie}=$ofA") }
 
         // A suspended clinic, from the core's next reading of the catalogue; the other clinic of its database is served as before.
         try {
@@ -559,12 +568,115 @@ internal class EndToEndIsolationIT(
         cell.databases.forEach { database -> assertThat(inTheDatabase(database, "E2E-DOOR")).describedAs(database.database).isEmpty() }
     }
 
+    // ---- Real sessions of one tenant, in every state, at every address ----
+
+    /** What a session of clinic A is answered at an address, with a GET of its facilities. */
+    private class Expected(val status: Int, val code: String?)
+
+    private val served200 = Expected(200, null)
+    private val signInRequired = Expected(401, "sign_in_required")
+    private val nowhere = Expected(404, null)
+
+    /**
+     * What [browser], a real session of clinic A, is answered: at clinic A's own address [atOwn];
+     * at the other clinic of its database, at the hospital in another database and at an address
+     * that leads nowhere, refused at the door. A request that tries to write there reaches no code
+     * either, and nothing is written anywhere.
+     */
+    private fun assertAnswered(browser: BrowserAt, atOwn: Expected, code: String) {
+        if (atOwn.status == 200) {
+            val own = browser.get("$P/facilities")
+            assertThat(own.status).describedAs("at its own address: %s", own).isEqualTo(200)
+        } else {
+            // Refused at the door itself, before any code: not by a line further in.
+            assertRefusedAtTheDoor(atOwn.status, atOwn.code) { browser.get("$P/facilities") }
+        }
+        val carried = browser.cookieLine()
+        listOf(clinicB.address to signInRequired, hospital.address to signInRequired, "nobody.${cell.baseDomain}" to nowhere).forEach { (address, expected) ->
+            assertRefusedAtTheDoor(expected.status, expected.code) { RawHttp.get(port, address, "$P/facilities", *carried) }
+            assertRefusedAtTheDoor(expected.status, expected.code) {
+                RawHttp.request(port, "POST", address, "$P/facilities?code=$code", "", "Origin: ${cell.tenantOrigin.of(address)}", *carried)
+            }
+        }
+        cell.databases.forEach { database -> assertThat(inTheDatabase(database, code)).describedAs(database.database).isEmpty() }
+    }
+
+    @TestFactory
+    fun `a real session reaches no other tenant in any state - live, signed out, unused, at its end, its account deactivated or locked, its tenant suspended`(): List<DynamicTest> {
+        val pages = SignInPagesInTests.shared
+        // One check of the person at the instance signs in every browser below, within its minute (rule 14).
+        val checked = pages.checkedSession(clinicA)
+        fun signedIn() = cell.signedIn(port, clinicA, session = checked)
+        val live = signedIn()
+        val toSignOut = signedIn()
+        val unused = signedIn()
+        val atItsEnd = signedIn()
+        val deactivated = signedIn()
+        val locked = signedIn()
+        val suspended = signedIn()
+        fun session(browser: BrowserAt): Session = cell.sessionIn(browser)
+
+        return listOf(
+            DynamicTest.dynamicTest("live") { assertAnswered(live, served200, "E2E-STATE-LIVE") },
+            DynamicTest.dynamicTest("signed out: a copy of its cookie taken before") {
+                val copy = cell.browserAt(port, clinicA).apply { cookies.putAll(toSignOut.cookies) }
+                assertThat(toSignOut.post(TenantFromAddress.SIGN_OUT_PATH).status).isEqualTo(204)
+                assertAnswered(copy, signInRequired, "E2E-STATE-OUT")
+            },
+            DynamicTest.dynamicTest("thirty minutes without use") {
+                cell.asIfEarlier(unused, session(unused), made = 1800, rechecked = 1800)
+                assertAnswered(unused, signInRequired, "E2E-STATE-UNUSED")
+            },
+            DynamicTest.dynamicTest("twelve hours after its sign-in") {
+                cell.asIfEarlier(atItsEnd, session(atItsEnd), made = Session.LONGEST.seconds, rechecked = 60)
+                assertAnswered(atItsEnd, signInRequired, "E2E-STATE-END")
+            },
+            DynamicTest.dynamicTest("its account deactivated at the instance") {
+                val before = session(deactivated)
+                pages.deactivate(clinicA)
+                try {
+                    // Until its re-check is due the session goes on at its own address (known limit 4), and nowhere else.
+                    assertAnswered(deactivated, served200, "E2E-STATE-DEACTIVATED")
+                    cell.asIfEarlier(deactivated, before, made = 301, rechecked = 301)
+                    assertAnswered(deactivated, signInRequired, "E2E-STATE-DEACTIVATED")
+                } finally {
+                    pages.reactivate(clinicA)
+                }
+            },
+            DynamicTest.dynamicTest("its account locked at the instance") {
+                val before = session(locked)
+                pages.lock(clinicA)
+                try {
+                    assertAnswered(locked, served200, "E2E-STATE-LOCKED")
+                    cell.asIfEarlier(locked, before, made = 301, rechecked = 301)
+                    assertAnswered(locked, signInRequired, "E2E-STATE-LOCKED")
+                } finally {
+                    pages.unlock(clinicA)
+                }
+            },
+            DynamicTest.dynamicTest("its tenant suspended") {
+                try {
+                    cell.scratch.setStatus(clinicA.id, "suspended")
+                    routing.refreshCatalogue()
+                    assertAnswered(suspended, Expected(403, "tenant_not_active"), "E2E-STATE-SUSPENDED")
+                } finally {
+                    cell.scratch.setStatus(clinicA.id, "active")
+                    routing.refreshCatalogue()
+                }
+                assertThat(suspended.get("$P/facilities").status).isEqualTo(200)
+            },
+        )
+    }
+
+
     @Test
     fun `a tenant created while the core runs is served from the next reading of the catalogue, apart from the rest`() {
         val new = cell.createTenant("clinic-new", cell.scratch.shared, "عيادة تجريبية جديدة", "Synthetic New Clinic")
 
-        // The core has not read the catalogue since, so the address still leads nowhere.
-        assertRefusedAtTheDoor(404, null) { web.get(new, "$P/facilities") }
+        // The core has not read the catalogue since, so the address still leads nowhere, whatever
+        // the session; nobody can sign in there yet either.
+        assertRefusedAtTheDoor(404, null) { RawHttp.get(port, new.address, "$P/facilities", *web.browser(clinicA).cookieLine()) }
+        assertRefusedAtTheDoor(404, null) { RawHttp.get(port, new.address, TenantFromAddress.START_PATH) }
         routing.refreshCatalogue()
 
         assertThat(facilities(new)).isEqualTo(mapOf(TwoTenantCell.FIRST_FACILITY_CODE to new.facility.value))

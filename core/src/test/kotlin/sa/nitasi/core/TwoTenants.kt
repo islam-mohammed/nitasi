@@ -20,10 +20,20 @@ import sa.nitasi.core.tenancy.TenantBinder
 import sa.nitasi.core.tenancy.TenantId
 import sa.nitasi.core.tenancy.routing.RoutingConfiguration
 import sa.nitasi.core.tenancy.routing.ScratchCell
-import sa.nitasi.core.tenancy.web.ADDRESS_TEST_PROFILE
-import sa.nitasi.core.tenancy.web.RawHttp
-import sa.nitasi.core.tenancy.web.testSignIn
+import sa.nitasi.core.tenancy.signin.BrowserAt
 import sa.nitasi.core.tenancy.signin.CoreSignInSettings
+import sa.nitasi.core.tenancy.signin.InstanceSession
+import sa.nitasi.core.tenancy.signin.KeptSessions
+import sa.nitasi.core.tenancy.signin.Seal
+import sa.nitasi.core.tenancy.signin.Session
+import sa.nitasi.core.tenancy.signin.SessionCookie
+import sa.nitasi.core.tenancy.signin.SessionKeys
+import sa.nitasi.core.tenancy.signin.SignInPagesInTests
+import sa.nitasi.core.tenancy.signin.json
+import sa.nitasi.core.tenancy.signin.sealedByHand
+import sa.nitasi.core.tenancy.web.RawHttp
+import sa.nitasi.core.tenancy.web.TEST_ENDPOINT_PROFILE
+import java.time.Instant
 import sa.nitasi.migrate.CredentialSource
 import sa.nitasi.migrate.FirstAdminAccess
 import sa.nitasi.migrate.OriginForm
@@ -64,9 +74,14 @@ import java.util.concurrent.CopyOnWriteArrayList
  * A throwaway cell with the tenants that the design's tests call for: two synthetic clinics in a
  * shared database and a synthetic hospital in a dedicated one. The databases are built by the real
  * migrations, and each tenant by the real command that creates a customer, so each has its web
- * address and its first facility, as a customer in production has. Every name is made up.
+ * address, its first facility and its own Zitadel instance with a first administrator, as a
+ * customer in production has. Every name, account and password is made up.
+ *
+ * Requests to the core go in with real sessions ([web], [signedIn]): each is signed in at the
+ * tenant's own instance through the core's own sign-in, as a person signs in (P1-02 step 6).
+ * [hospitalOwnDomain], if given, is a domain of the hospital's own besides its Nitasi address.
  */
-internal class TwoTenantCell(private val name: String) {
+internal class TwoTenantCell(private val name: String, private val hospitalOwnDomain: String? = null) {
 
     /** The catalogue and the databases underneath, for a test that plants a fault in them. */
     val scratch = ScratchCell(name)
@@ -124,7 +139,7 @@ internal class TwoTenantCell(private val name: String) {
         scratch.createEmpty()
         clinicA = createTenant("clinic-a", scratch.shared, "عيادة تجريبية أ", "Synthetic Clinic A")
         clinicB = createTenant("clinic-b", scratch.shared, "عيادة تجريبية ب", "Synthetic Clinic B")
-        hospital = createTenant("hospital-c", scratch.dedicated, "مستشفى تجريبي ج", "Synthetic Hospital C")
+        hospital = createTenant("hospital-c", scratch.dedicated, "مستشفى تجريبي ج", "Synthetic Hospital C", listOfNotNull(hospitalOwnDomain))
     }
 
     fun remove() {
@@ -135,18 +150,25 @@ internal class TwoTenantCell(private val name: String) {
         runCatching { signInKeys.toFile().deleteRecursively() }
     }
 
-    /** One more synthetic tenant, made by the command. The running core serves it from its next reading of the catalogue. */
-    fun createTenant(shortName: String, database: ScratchTenantDatabase, nameAr: String, nameEn: String): SyntheticTenant {
+    /**
+     * One more synthetic tenant, made by the command, with [ownDomains] of its own besides its
+     * Nitasi address. The running core serves it from its next reading of the catalogue.
+     */
+    fun createTenant(shortName: String, database: ScratchTenantDatabase, nameAr: String, nameEn: String, ownDomains: List<String> = emptyList()): SyntheticTenant {
         val made = creation.create(
             NewTenant(
-                shortName = shortName, nameAr = nameAr, nameEn = nameEn, database = database.database,
+                shortName = shortName, nameAr = nameAr, nameEn = nameEn, database = database.database, ownDomains = ownDomains,
                 firstFacility = FirstFacility(FIRST_FACILITY_CODE, "المنشأة الرئيسية", "Main facility"),
                 firstAdmin = TestSignIn.admin,
                 // A made-up password, so that the tests can sign in as the first administrator.
                 firstAdminAccess = FirstAdminAccess.PASSWORD,
             ),
         )
-        return SyntheticTenant(shortName, TenantId.of(made.id), made.addresses.first(), FacilityId(made.facilityId), database, made.signIn).also { created += it }
+        val tenant = SyntheticTenant(shortName, TenantId.of(made.id), made.addresses.first(), FacilityId(made.facilityId), database, made.signIn, made.addresses)
+        created += tenant
+        // Its authenticator now, while the next tenant is made, so that its first sign-in has a code it has not used.
+        SignInPagesInTests.shared.prepare(tenant)
+        return tenant
     }
 
     /**
@@ -231,20 +253,89 @@ internal class TwoTenantCell(private val name: String) {
         }
     }
 
-    /** Requests to the core that listens on [port], each at a tenant's own address, as the cell's gateway passes them on. */
-    fun web(port: Int) = Web(port, tenantOrigin)
+    /** The real sessions of this cell's addresses, kept for the run (see [KeptSessions]). */
+    private val kept = KeptSessions { address -> tenantOrigin.of(address) }
 
-    class Web(private val port: Int, private val origin: OriginForm) {
+    /** The name of the session cookie at this cell's addresses. */
+    val sessionCookie: String get() = SessionCookie(tenantOrigin.secure).name
 
-        /** A GET at the address of [at], signed in as that tenant unless [signedInAs] says otherwise; null is no sign-in. */
-        fun get(at: SyntheticTenant, path: String, signedInAs: SyntheticTenant? = at): RawHttp.Response =
-            RawHttp.get(port, at.address, path, *signIn(signedInAs))
+    /**
+     * Requests to the core that listens on [port], each at a tenant's own address, as the cell's
+     * gateway passes them on, with the real session of that address: signed in at the tenant's own
+     * instance when first needed, and kept for the run.
+     */
+    fun web(port: Int) = Web(port, this)
 
-        /** A POST at the address of [at], sent as a page of that address sends it: with its origin. */
-        fun post(at: SyntheticTenant, path: String, body: String = "", signedInAs: SyntheticTenant? = at): RawHttp.Response =
-            RawHttp.request(port, "POST", at.address, path, body, "Origin: ${origin.of(at.address)}", *signIn(signedInAs))
+    class Web(private val port: Int, private val cell: TwoTenantCell) {
 
-        private fun signIn(tenant: SyntheticTenant?): Array<String> = if (tenant == null) emptyArray() else arrayOf(testSignIn(tenant.id))
+        /**
+         * A GET at the address of [at], with the session of that address unless [signedInAs] says
+         * otherwise: then the session of [signedInAs]'s address, carried by hand to [at]'s address,
+         * which no browser does. What the core answers to a carried cookie is not kept. Null is no
+         * session.
+         */
+        fun get(at: SyntheticTenant, path: String, signedInAs: SyntheticTenant? = at): RawHttp.Response = when (signedInAs) {
+            null -> RawHttp.get(port, at.address, path)
+            at -> cell.kept.at(port, at).get(path)
+            else -> RawHttp.get(port, at.address, path, *cell.kept.at(port, signedInAs).cookieLine())
+        }
+
+        /** A POST at the address of [at], sent as a page of that address sends it: with its origin. [signedInAs] as for [get]. */
+        fun post(at: SyntheticTenant, path: String, body: String = "", signedInAs: SyntheticTenant? = at): RawHttp.Response = when (signedInAs) {
+            null -> RawHttp.request(port, "POST", at.address, path, body, "Origin: ${cell.tenantOrigin.of(at.address)}")
+            at -> cell.kept.at(port, at).post(path, body = body)
+            else -> RawHttp.request(port, "POST", at.address, path, body, "Origin: ${cell.tenantOrigin.of(at.address)}", *cell.kept.at(port, signedInAs).cookieLine())
+        }
+
+        /** The browser that holds the kept session of [tenant]'s [address], signed in if it is not. */
+        fun browser(tenant: SyntheticTenant, address: String = tenant.address): BrowserAt = cell.kept.at(port, tenant, address)
+    }
+
+    /** A new browser at [address] of [tenant], for the core on [port], holding nothing yet. */
+    fun browserAt(port: Int, tenant: SyntheticTenant, address: String = tenant.address): BrowserAt = BrowserAt(port, address, tenantOrigin.of(address))
+
+    /**
+     * A new browser at [address] of [tenant], signed in for real as its first administrator, with a
+     * session of its own. [session] of the instance, by default one that checked the person just
+     * now, may sign in several browsers within a minute of its check.
+     */
+    fun signedIn(port: Int, tenant: SyntheticTenant, address: String = tenant.address, session: InstanceSession? = null): BrowserAt {
+        val browser = browserAt(port, tenant, address)
+        return if (session == null) SignInPagesInTests.shared.signedIn(browser, tenant) else SignInPagesInTests.shared.signedIn(browser, tenant, session)
+    }
+
+    /** The session that [browser] holds, opened with the cell's session key. */
+    fun sessionIn(browser: BrowserAt): Session {
+        val opened = Seal(SessionKeys.of(sessionKey)).open(Seal.Purpose.SESSION, browser.address, browser.sessionCookie ?: error("$browser holds no session"))
+        return Session.read(opened!!)!!
+    }
+
+    /**
+     * [session] as it would be if it had been made [made] seconds ago and last re-checked
+     * [rechecked] seconds ago, sealed with the cell's session key into [browser]'s cookie. The
+     * session is a real one, with the instance's real refresh token, so that the instance is asked
+     * as it would be then; only its times are moved, which no test could wait for.
+     */
+    fun asIfEarlier(browser: BrowserAt, session: Session, made: Long, rechecked: Long) {
+        val now = Instant.now().epochSecond
+        @Suppress("UNCHECKED_CAST")
+        val written = json.readValue(session.write(), LinkedHashMap::class.java) as LinkedHashMap<String, Any>
+        written["made"] = now - made
+        written["rechecked"] = now - rechecked
+        written["ends"] = now - made + Session.LONGEST.seconds
+        browser.cookies[sessionCookie] = sealedByHand(sessionKey, "session", browser.address, json.writeValueAsBytes(written))
+    }
+
+    /**
+     * What only a holder of the session key could make (known limit 3): [session], a real session of
+     * its own tenant, sealed for [address], another tenant's, as last re-checked just now, so that
+     * the core takes it without asking an instance. A cookie line for a request there.
+     */
+    fun sealedForAnotherAddress(session: Session, address: String): String {
+        @Suppress("UNCHECKED_CAST")
+        val written = json.readValue(session.write(), LinkedHashMap::class.java) as LinkedHashMap<String, Any>
+        written["rechecked"] = Instant.now().epochSecond
+        return "Cookie: $sessionCookie=" + sealedByHand(sessionKey, "session", address, json.writeValueAsBytes(written))
     }
 
     companion object {
@@ -265,9 +356,16 @@ internal class SyntheticTenant(
     val database: ScratchTenantDatabase,
     /** Its instance in Zitadel, the core's application there, and its first administrator, with a made-up password. */
     val signIn: SignInInstance? = null,
+    /** Every web address it has: [address] first, then its own domains. */
+    val addresses: List<String> = listOf(address),
 ) {
 
-    /** Runs [work] with this tenant bound, as a request for it does once it is signed in. */
+    /**
+     * Runs [work] with this tenant bound, inside the test's own process, as the module code of a
+     * request for it runs once the tenant is bound. No person is bound with it: module code that
+     * needs the account that signed in ([sa.nitasi.core.tenancy.CurrentAccount]) is reached through
+     * the address with a real session ([TwoTenantCell.web]).
+     */
     fun <T> bound(work: () -> T): T = TenantBinder.bind(id, work)
 
     override fun toString() = shortName
@@ -275,18 +373,22 @@ internal class SyntheticTenant(
 
 /**
  * Marks a database test of a module. It starts the whole core, on a port of its own, over one
- * [TwoTenantCell] that all such tests of a run share, with the stand-in for sign-in until P1-02.
- * The cell and the core are made once for the run, so a test class costs no setup of its own.
+ * [TwoTenantCell] that all such tests of a run share. The core is the core as it is built, with a
+ * test endpoint and no stand-in for sign-in: a request reaches a tenant's data only with a session
+ * that the core sealed after a real sign-in at the tenant's instance ([TwoTenantCell.web]). The
+ * cell, its sessions and the core are made once for the run, so a test class costs no setup of its own.
  *
  * Because the cell is shared, a test here:
  * - gives what it writes a code or name of its own, and expects other tests' rows beside its own;
- * - never changes the cell itself: no tenant suspended, no fault planted, no database added, and
- *   the first facility of each tenant left as it is, switched on, because every other class hangs
- *   its records on it. A test that needs any of that builds a [TwoTenantCell] of its own and
- *   points the core at it ([TwoTenantCell.pointTheCoreAt]), as `EndToEndIsolationIT` does.
+ * - never changes the cell itself: no tenant suspended, no fault planted, no database added, no
+ *   account of a tenant's instance deactivated or locked, no kept session signed out, and the
+ *   first facility of each tenant left as it is, switched on, because every other class hangs its
+ *   records on it. A test that needs any of that builds a [TwoTenantCell] of its own and points
+ *   the core at it ([TwoTenantCell.pointTheCoreAt]), as `EndToEndIsolationIT` does. A session of
+ *   its own to sign out is [TwoTenantCell.signedIn].
  *
  * Put nothing else on the class that Spring reads:
- * - `@ActiveProfiles` of the class's own replaces the one here, and the stand-in for sign-in is gone;
+ * - `@ActiveProfiles` of the class's own replaces the one here, and the test endpoint is gone;
  * - `@TestPropertySource`, `@DynamicPropertySource`, a mocked bean or a nested configuration make
  *   Spring start a second core over the same cell, which works and costs the run that start.
  */
@@ -294,7 +396,7 @@ internal class SyntheticTenant(
 @Retention(AnnotationRetention.RUNTIME)
 @Tag("integration")
 @ExtendWith(SharedTwoTenants.RemovedAfterTheRun::class)
-@ActiveProfiles(ADDRESS_TEST_PROFILE)
+@ActiveProfiles(TEST_ENDPOINT_PROFILE)
 @ContextConfiguration(initializers = [SharedTwoTenants.PointTheCoreAtIt::class])
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 internal annotation class WithTwoTenants
