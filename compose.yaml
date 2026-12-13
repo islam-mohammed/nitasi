@@ -93,7 +93,7 @@ services:
       start_period: 120s
 
   zitadel:
-    image: ghcr.io/zitadel/zitadel:v4.21.0
+    image: ghcr.io/zitadel/zitadel:v4.22.0
     # Creates its tables on first start, then serves. It reads the master key from ZITADEL_MASTERKEY.
     command: ["start-from-init", "--masterkeyFromEnv"]
     environment:
@@ -143,7 +143,7 @@ services:
   # Zitadel's own sign-in pages with our right-to-left change applied (sign-in-pages/README.md). The
   # first start builds the image, which takes a few minutes; later starts reuse it.
   zitadel-login:
-    image: nitasi/zitadel-login:v4.21.0
+    image: nitasi/zitadel-login:v4.22.0
     build:
       context: sign-in-pages
       # The web app's design tokens, which the build turns into the pages' colours.

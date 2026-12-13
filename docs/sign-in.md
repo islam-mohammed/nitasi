@@ -1067,6 +1067,13 @@ yet be changed after setup, except through Zitadel's own console, which customer
 | Health | Zitadel's own health paths, on the platform's side only |
 | Its events | Sign-ins, failures and second-factor checks are recorded by Zitadel in each instance. P1-02 copies sign-ins and refusals into the core's `sa.nitasi.security` log; the audit log (P1-05) takes them over |
 
+**The version in use is v4.22.0, since 13 December 2026** (v4.21.0 before). That release changes
+no file of the sign-in pages, of the packages they use or of the protocol definitions: `apps/login`,
+`packages` and `proto` are the same trees at both tags, so `nitasi.patch` applies unchanged and the
+pages we build are the same. Its 17 changed files are metrics, the handling of a password change
+and a permission query. What this document records as tried with Zitadel 4.21 was not tried again
+by hand; the tests that sign in for real ran against 4.22 in the pipeline.
+
 ## Known limits
 
 1. **A flaw in Zitadel that reaches the whole installation reaches every tenant's accounts.** An
