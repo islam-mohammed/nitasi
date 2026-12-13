@@ -11,7 +11,7 @@ provider, and every piece of data is synthetic.
 | --- | --- | --- | --- |
 | PostgreSQL 18 | Main database | `localhost:5432` | `postgres:5432` |
 | Apache Kafka 4.4 | Event log fed by the outbox | `localhost:9092` | `kafka:19092` |
-| Zitadel 4.21, with its sign-in pages | Sign-in ([sign-in.md](sign-in.md)) | http://login.nitasi.localhost:8180 | See below |
+| Zitadel 4.22, with its sign-in pages | Sign-in ([sign-in.md](sign-in.md)) | http://login.nitasi.localhost:8180 | See below |
 | Temporal (dev server) | Long-running workflows | `localhost:7233`, UI http://localhost:8233 | `temporal:7233` |
 | SeaweedFS 4.57 | S3-compatible file storage | http://localhost:8333 | http://s3:8333 |
 
@@ -263,7 +263,7 @@ cost to replace.
 | Dev container (open specification, containers.dev) | One development environment on every operating system | Not a production concern; one container per developer | Low: it is a JSON file and a compose file. Without it, developers install Java, Node and Docker themselves |
 | SeaweedFS | Local S3-compatible storage, standing in for the cloud provider's object storage | Built to scale to billions of files, far beyond local needs | Low: the core speaks only the S3 protocol, so any S3-compatible store replaces it by changing an endpoint |
 | Temporal dev server | Local stand-in for the Temporal cluster | One process, in memory; development only | None for the application: the same client code talks to a full cluster |
-| Zitadel 4.21 and its sign-in pages | The identity server, chosen by the owner on 1 December 2026 ([sign-in.md](sign-in.md)) | See [sign-in.md, "How far it scales"](sign-in.md#how-far-it-scales-and-what-it-costs-to-replace). Locally, one copy of each | Medium, weeks: see the same section |
+| Zitadel 4.22 and its sign-in pages | The identity server, chosen by the owner on 1 December 2026 ([sign-in.md](sign-in.md)) | See [sign-in.md, "How far it scales"](sign-in.md#how-far-it-scales-and-what-it-costs-to-replace). Locally, one copy of each | Medium, weeks: see the same section |
 | Caddy 2.11 | The local proxy in front of Zitadel, standing in for the cell's gateway (P1-29). It routes the sign-in pages, speaks HTTP/2 without TLS to Zitadel, keeps the host, and drops the headers with which a client could choose the instance | One process; development and pipeline only | Low: one file (`local/sign-in-proxy.Caddyfile`). Any reverse proxy that speaks h2c can replace it |
 | shadcn/ui (its command-line tool, 4.24.1) | Copying the web app's shared components into `web/src/components/ui`, where they become our code (P1-22). The tool is run on demand by `npm run shadcn`, which pins its version, and is not installed with the app | Not in the app at all: it writes source files once. The components scale like any of our code | None for the product: the copied components stay ours. Without the tool, a component is copied from its source by hand |
 | Base UI 1.9 (`@base-ui/react`) | The keyboard, focus, screen-reader and placement behaviour under the shared components, and the reading direction for them | Only the parts a screen uses reach the browser; the number of screens does not matter | Medium: days for a dozen components, weeks for many. Only the inside of each component in `web/src/components/ui` changes; screens use those components and do not. Radix UI is the alternative |

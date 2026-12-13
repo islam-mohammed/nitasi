@@ -13,7 +13,7 @@ This folder is that change, and nothing else:
 | `Dockerfile` | Fetches the release's source at a pinned commit, applies the patch, builds the pages as Zitadel does, and puts them into the release's own image, so that its settings, user and entry point stay Zitadel's |
 | `UPSTREAM.md` | The text to offer the change back to Zitadel, and where it stands there |
 
-`compose.yaml` builds the image as `nitasi/zitadel-login:v4.21.0` on a developer machine and in the
+`compose.yaml` builds the image as `nitasi/zitadel-login:v4.22.0` on a developer machine and in the
 pipeline. The first build takes about four minutes; Docker reuses its steps afterwards. Production
 builds the same file (P1-29).
 
