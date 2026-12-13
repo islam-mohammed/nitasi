@@ -150,7 +150,7 @@ jobs:
         run: |
           docker load --input "$RUNNER_TEMP/amd64.tar"
           docker run --detach --name db --network host \
-            -e POSTGRES_DB=nitasi -e POSTGRES_USER=nitasi -e POSTGRES_PASSWORD="$PASSWORD" postgres:18
+            -e POSTGRES_DB=nitasi -e POSTGRES_USER=nitasi -e POSTGRES_PASSWORD="$PASSWORD" postgres:19
           timeout 90 sh -c 'until docker exec db pg_isready -h 127.0.0.1 -U nitasi -d nitasi; do sleep 2; done'
           docker exec -i -e NITASI_DEV_ROLE_PASSWORD="$PASSWORD" db \
             psql -v ON_ERROR_STOP=1 -U nitasi -d nitasi < database/dev-setup.sql

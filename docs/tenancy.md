@@ -414,6 +414,10 @@ Run on the local development database on 29 November 2026, in scratch databases 
 afterwards. A second, independent session repeated and extended the tests. Each line is now a
 permanent test; the tests are named under each table.
 
+Since 13 December 2026 the local services and the pipeline run PostgreSQL 19, so those tests now
+repeat each line on 19 at every run. The heading keeps 18.7, the version on which each line was
+first tried by hand; nothing below was tried again by hand on 19.
+
 **What holds:**
 
 | Tried | Result |
