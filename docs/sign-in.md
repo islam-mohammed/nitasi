@@ -1,9 +1,9 @@
 # Sign-in: who may act for a customer
 
-**Status: design of 2 December 2026, being built step by step. Steps 1 to 6 and 8 are built, each
-with an "as built" part below: the core signs people in and serves tenant data to a session it
-sealed, and every test that reaches tenant data signs in for real. Step 7 (the web app's sign-in
-journey) is not built yet. See [Build order](#build-order).**
+**Status: design of 2 December 2026, built step by step. Steps 1 to 8 are built, each with an "as
+built" part below: the core signs people in and serves tenant data to a session it sealed, every
+test that reaches tenant data signs in for real, and the web app takes people through it. See
+[Build order](#build-order).**
 Task P1-02. The owner chose Zitadel as the identity server on 1 December 2026, and accepted the
 recommendation on each open point on 2 December 2026. Both are recorded under
 [Choosing the identity server](#choosing-the-identity-server) and [Decisions](#decisions).
@@ -662,7 +662,8 @@ under way on the way back from the sign-in address; a locked account; the instan
 against the real Zitadel (the tests without a network cover it); several copies of the core;
 HTTPS, so neither `__Host-` nor `Secure` in a browser. Step 6 closed the locked account and the
 unreachable instance ([below](#the-tests-sign-in-for-real-as-built-step-6)); the browser checks
-belong to step 7.
+belong to step 7, which checked `prompt=login` and the cookie on the way back
+([below](#found-in-a-real-browser-step-7)).
 
 ### The tests sign in for real, as built (step 6)
 
@@ -761,6 +762,129 @@ are re-checked there every five minutes.
 **Not tested in step 6:** a real browser on the sign-in pages, so a passkey, what the pages show
 for `prompt=login`, and `SameSite` on the way back (step 7); sessions older than the run by real
 waiting rather than by times moved back; several copies of the core; HTTPS.
+
+## The web app's sign-in journey, as built (step 7)
+
+From step 7 the web app is the sign-in journey: the customer's name, "Sign in", back signed in,
+sign out, and a calm screen for each way it can go wrong. It is in `web/src/signIn/`: `core.ts`
+asks the core, `journey.ts` decides the screen, `screens.tsx` draws it. Every word is in
+`web/src/i18n.ts`, in Arabic and in English. Until the app shell exists (P1-21) it is the whole
+web app.
+
+### What the web app asks
+
+| Request | Answered | The web app shows |
+| --- | --- | --- |
+| `GET /api/sign-in-page` | Before sign-in, from the catalogue | The customer's name in the language shown, or in the other if that one is empty, or "Nitasi" if the catalogue has neither |
+| `GET /api/signed-in` | After sign-in only (new in step 7) | 200: signed in, as that account. 401: the sign-in screen. 503: the session is kept but its check could not be made. 403 `tenant_not_active`: the customer is paused |
+| `GET /api/sign-in/start?lang=ar` or `en` | Before sign-in | "Sign in" is a plain navigation there, in the language shown; the core sends the browser on to the customer's sign-in pages |
+| `POST /api/sign-out` | With or without a session | 204: the signed-out screen. Anything else, or no answer: "Sign-out did not complete", still signed in |
+
+`GET /api/signed-in` (`SignedInController`, in `sa.nitasi.core.tenancy.web`) is the one change
+to the core. It answers `{"account": "<ID>"}`, never to be kept (`Cache-Control: no-store`), from
+`CurrentAccount`, and reads no tenant database. The filter answers it like every path after
+sign-in. The person's name lives in the tenant's instance, and the ID token the core keeps carries
+only the account's ID (scope `openid offline_access`), so the signed-in screen shows the account's
+ID for now. Showing the person's name needs the `profile` scope and a name in the sealed session,
+or a call to the instance; it waits for P1-04, which decides what the app shows of a person.
+
+### The screens
+
+| Screen | When | What it says, and what to do next |
+| --- | --- | --- |
+| Loading | Until both answers are in | A card of placeholders, and "Loading…" for a screen reader |
+| Sign in | 401 | "Sign in to" the customer's name, that the sign-in happens on the organisation's own page with a password and a second factor, and "Sign in" |
+| Sign-in did not complete (warning) | `/?sign-in=failed` | Try again; if it keeps happening, the administrator. "Sign in again" |
+| Sign-in cannot be reached (warning) | `/?sign-in=unavailable` | Try again in a few minutes. "Sign in again" |
+| Your session ended (notice) | 401 in a tab that was signed in | Why a session ends (30 minutes without use, 12 hours after sign-in), and "Sign in again" |
+| You signed out (success) | After sign-out | Close the page or sign in again |
+| Signed in | 200 | "Signed in" with a tick, the customer's name, the account, how long a session lasts, and "Sign out" |
+| Sign-out did not complete (warning) | Sign-out answered anything but 204 | Still signed in; try again |
+| Sign-in cannot be reached, session kept (warning) | 503 `sign_in_unavailable` | Try again in a moment. "Try again" asks the core again |
+| Paused | 403 `tenant_not_active` | The organisation's access is paused; contact the administrator. No button |
+| No organisation at this address | 404 | Check the address, or use the organisation's link. No button |
+| Nitasi cannot be reached | No answer, or one the web app does not expect, such as 503 `tenant_unavailable` | Check the network, or try again in a few minutes. "Try again" |
+
+- The core's reason on the way back (`?sign-in=…`) is read once and taken off the address, so a
+  reload does not say it again.
+- **A session that ended is told apart from none** by a mark that the tab keeps
+  (`sessionStorage`, `nitasi.signed-in`) while it is signed in. It holds nothing secret. Where the
+  browser keeps nothing, the plain sign-in screen shows instead.
+- **The web app does not ask on a timer.** Each question counts as use and would keep an idle
+  session going past its 30 minutes. It asks again when the person comes back to the tab
+  (`visibilitychange`), so they see at once that their session ended.
+- The language the person chose is kept in the browser (`localStorage`, `nitasi.language`), so it
+  holds across the way to the sign-in pages and back, and is passed on as `lang`.
+- A button whose action runs says so ("Opening the sign-in page…", "Signing out…") and cannot be
+  pressed twice. Coming back from the sign-in pages with the browser's Back button lets "Sign in" be
+  pressed again.
+- Arabic first, right to left; the account's ID is set left to right inside it. Every status has an
+  icon and words as well as its colour. Touch targets are at least 44 px (the Button primitive).
+  The shadcn/ui Card and Skeleton were added for the screens, brought to the tokens.
+
+### On a developer machine
+
+The web app's development server stands where the cell's gateway will (P1-29): on port 8080 at
+every tenant's address, passing `/api` on to the core, which the `local` profile moves to port
+8090 ([local-development.md](local-development.md#the-web-app)). The page and the core then share
+one origin, which the session cookie and the check of where a request comes from need, and the way
+back from the sign-in pages, registered at port 8080 by `create-tenant`, reaches the core. In a
+cell, the gateway sends a tenant's `/api` paths to the core and everything else to the web app's
+image, on the same host.
+
+### Tests
+
+- `web/src/App.test.tsx`: every screen above, each in Arabic and in English, with the core stood in
+  for by `fetch`: what is shown, the address "Sign in" goes to, that sign-out is a POST, that a
+  failed sign-out keeps the person signed in, that the reason is taken off the address, the return
+  to the tab, trying again, the keyboard, and a browser that keeps nothing.
+- `SignedInControllerTest`: the answer, `no-store`, and a refusal where nobody signed in.
+- The app's tests render it under React's `StrictMode`, as `main.tsx` does. It runs the first
+  effects twice in development, which once lost the reason a sign-in came back with (found in the
+  browser, below).
+
+### Found in a real browser, step 7
+
+Checked on 12 December 2026 in the desktop app's browser (Chromium) against the local core,
+Zitadel 4.21 and its login app, at a synthetic tenant's address
+(`demo-clinic-d.nitasi.localhost:8080`, made with `create-tenant` and an invitation):
+
+- **A first administrator's enrolment through the invitation works.** The link opens "Verify user"
+  with the code filled in; then the choice of password or passkey, the password, and a second
+  factor that cannot be skipped (authenticator app or security key). An authenticator app was set
+  up; Zitadel then asked for a code from it before "Welcome", so the first sign-in shows two
+  factors too.
+- **The `SameSite=Strict` cookie of a sign-in under way survives the way back.** The sign-in
+  address (`*.login.nitasi.localhost`) is in the same site as the tenant's address, as decision 2
+  intends, so the browser sent the cookie with the callback, and the core let the sign-in count.
+  A callback with a made-up `state` came back to `/?sign-in=failed`.
+- **`prompt=login` asks for everything again.** With a Zitadel session a minute old from the
+  enrolment, the pages still asked for the username, the password and a code from the
+  authenticator app. No "choose an account" step appeared.
+- **The language: Zitadel's own choice wins over `ui_locales`.** The core sends `ui_locales=ar` or
+  `en` (checked). The first sign-in showed Zitadel's pages in Arabic. Once English had been chosen
+  on Zitadel's pages, every later sign-in showed them in English, also when the web app asked for
+  Arabic. A person who switches language on Zitadel's pages keeps that choice there. Worth knowing
+  for P1-04 or a later look at the login app's settings; the web app's own pages follow the
+  person's choice in Nitasi.
+- The journey, in Arabic and in English: the sign-in screen, "Sign in", back signed in with the
+  customer's name and the account, sign-out (204, then 401 with `no-store`), and "Your session
+  ended" when the person comes back to the tab after the session ended at the core (ended there by
+  a sign-out the page did not know of, in place of 30 minutes' wait). Light and dark, desktop and
+  phone width (375 px, nothing wider than the screen), and "Sign out" by keyboard with a visible
+  focus ring.
+- **One fault, fixed:** the reason on the way back (`/?sign-in=failed`) was taken off the address
+  and then lost, because `StrictMode` loads twice in development and the second load showed the
+  plain screen. The reason is now kept until the person acts, and the tests run under
+  `StrictMode`.
+
+**Not tested in step 7:** a passkey (the desktop app's browser would hand it to Windows Hello,
+which needs the person at the machine); a session that ends by itself after 30 minutes or 12 hours
+(the core's tests cover the limits; the web app was shown an ended session as above); a locked
+account; `/?sign-in=unavailable` from a Zitadel that is really down (the screen is tested with a
+stand-in); a suspended tenant after sign-in in a browser (before sign-in it was checked); Safari and
+Firefox; a screen reader; HTTPS, so neither `__Host-` nor `Secure` in a browser; the cell's gateway,
+which does not exist yet (P1-29).
 
 ## Sign-in addresses, as built (step 2)
 

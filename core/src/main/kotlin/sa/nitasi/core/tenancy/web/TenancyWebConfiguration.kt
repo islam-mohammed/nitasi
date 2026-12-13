@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.core.env.ConfigurableEnvironment
+import sa.nitasi.core.tenancy.CurrentAccount
 import sa.nitasi.core.tenancy.SignInCheck
 import sa.nitasi.core.tenancy.signin.ApplicationKeys
 import sa.nitasi.core.tenancy.signin.CoreSignInSettings
@@ -82,5 +83,27 @@ internal class SignInPageController {
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noCache())
             .body(mapOf("names" to mapOf("ar" to page.displayNameAr, "en" to page.displayNameEn), "languages" to page.languages))
+    }
+}
+
+/**
+ * Who is signed in, for the web app (P1-02 step 7): the account's ID in the tenant's own instance,
+ * and nothing else. The web app asks it to learn whether the person is signed in: the filter
+ * answers it 401 without a session, 503 when the session's re-check could not be made, and 403 at
+ * a suspended tenant's address, as it answers every path after sign-in. It reads no tenant
+ * database. The person's name lives in the tenant's instance; what the web app shows of it waits
+ * for permissions (P1-04).
+ */
+@RestController
+internal class SignedInController {
+
+    @GetMapping(SIGNED_IN_PATH)
+    fun signedIn(): ResponseEntity<Map<String, String>> =
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(mapOf("account" to CurrentAccount.get().value))
+
+    companion object {
+        const val SIGNED_IN_PATH = "/api/signed-in"
     }
 }

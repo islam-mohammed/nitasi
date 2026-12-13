@@ -46,6 +46,34 @@ reached by name, never as `localhost`:
   2 December 2026. It cannot be changed once Zitadel has started with it. To start again from
   nothing, `docker compose down -v` deletes Zitadel's data along with the rest.
 
+## The web app
+
+`npm run dev` in `web/` serves the web app on port 8080, at every tenant's address:
+http://demo-clinic-a.nitasi.localhost:8080, http://demo-clinic-b.nitasi.localhost:8080 and
+http://demo-hospital-c.nitasi.localhost:8080. It passes every `/api` path on to the core on port
+8090, with the host unchanged, because the host names the tenant. That is what the cell's gateway
+does (P1-29): the page and the core share one origin, so the session cookie goes with each request
+and the core's check of where a request comes from passes, and the way back from each tenant's
+sign-in pages (registered at port 8080 when the tenant was made) reaches the core. Set
+`NITASI_CORE_URL` if the core is elsewhere.
+
+So on a developer machine:
+
+| Port | What answers |
+| --- | --- |
+| 8080 | The web app's development server, at each tenant's address, with `/api` passed on to the core |
+| 8090 | The core (`application-local.yaml`), tenants only; `http://localhost:8090` answers 404 |
+| 8081 | The core's health |
+| 8180 | The sign-in pages of every instance (Zitadel, behind its proxy) |
+
+`http://localhost:8080` shows the web app's screen for an address that leads to no customer: the
+core answers 404 for `localhost`.
+
+The web app opens on the customer's name and "Sign in" ([sign-in.md](sign-in.md#the-web-apps-sign-in-journey-as-built-step-7)).
+Sign in as the tenant's first administrator; `create-development-tenants` prints each one's
+made-up password. Keep them in `local/generated/dev-admin-passwords.tsv`, which git ignores: nothing
+else keeps them. The sign-in pages ask for a second factor on first sign-in.
+
 ## Editor: VS Code
 
 The dev container installs everything below by itself. Without it:
@@ -145,10 +173,8 @@ instances were made gets its instance.
 A real customer is created with `create-tenant` ([tenancy.md](tenancy.md#creating-a-tenant-step-8)).
 Every address answers its sign-in page and the paths of signing in, and everything else only to a
 session that the core sealed after a sign-in at the tenant's own instance (P1-02 step 5). To sign
-in on this machine, run the core with `bootRun` and open
-`http://demo-clinic-a.nitasi.localhost:8080/api/sign-in/start`; the first administrator's made-up
-password is in `local/generated/dev-admin-passwords.tsv`. Until the web app's sign-in journey
-exists (P1-02 step 7), the core then sends the browser to `/`, where nothing is served yet.
+in on this machine, run the core with `bootRun` and the web app with `npm run dev`, and open
+http://demo-clinic-a.nitasi.localhost:8080 ([The web app](#the-web-app)).
 
 ### The core and its databases
 
@@ -171,8 +197,10 @@ tests:
 | `NITASI_SESSION_KEY` | The key that seals sessions. Read from `local/generated/core-secrets` by the `local` profile; made up for each run by the tests |
 
 The core serves tenants on port 8080 and its health on port 8081, which the gateway never
-exposes. On port 8080 every request is checked for its address (docs/tenancy.md, "Finding the
-tenant"), so `http://localhost:8080` answers 404: `localhost` is no tenant's address.
+exposes. On a developer machine the `local` profile moves the tenants' port to 8090, because the web
+app's development server takes 8080 ([The web app](#the-web-app)). On that port every request is
+checked for its address (docs/tenancy.md, "Finding the tenant"), so `http://localhost:8090`
+answers 404: `localhost` is no tenant's address.
 
 `http://localhost:8081/actuator/health/readiness` answers UP once the core has read the catalogue
 and one database has passed its check. The core checks each listed database as soon as it starts,

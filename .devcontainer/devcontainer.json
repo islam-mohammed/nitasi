@@ -17,11 +17,11 @@
     "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
   },
 
-  "forwardPorts": [8080, 8081, 5173, 8180, 8233, 8333],
+  "forwardPorts": [8080, 8090, 8081, 8180, 8233, 8333],
   "portsAttributes": {
-    "8080": { "label": "Core service" },
+    "8080": { "label": "Web app, at every tenant's address" },
+    "8090": { "label": "Core service" },
     "8081": { "label": "Core health" },
-    "5173": { "label": "Web app" },
     "8180": { "label": "Sign-in (Zitadel)" },
     "8233": { "label": "Temporal UI" },
     "8333": { "label": "File storage (S3)" }

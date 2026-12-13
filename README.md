@@ -59,13 +59,14 @@ You need Java 25, Node.js 26 and Docker.
 # 1. Start the local services (PostgreSQL, Kafka, Zitadel, Temporal, file storage)
 docker compose up -d --wait
 
-# 2. Migrate the local databases, then run the core service. It serves tenants on port 8080 and
-#    its health on port 8081 (http://localhost:8081/actuator/health).
+# 2. Migrate the local databases, then run the core service. On a laptop it serves tenants on port
+#    8090 and its health on port 8081 (http://localhost:8081/actuator/health).
 cd core
 ./gradlew migrate -Plocal
 SPRING_PROFILES_ACTIVE=local ./gradlew bootRun
 
-# 3. Run the web application (http://localhost:5173)
+# 3. Run the web application at a tenant's address (http://demo-clinic-a.nitasi.localhost:8080),
+#    which passes /api on to the core (docs/local-development.md, "The web app")
 cd web
 npm ci
 npm run dev
