@@ -8,6 +8,17 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Kotlin 2.5 is held back (13 December 2026). CodeQL 2.27.6, the newest release that day,
+      # stops with "Kotlin version 2.5.0 is too recent. CodeQL currently supports versions below
+      # 2.4.30", and the code analysis is not to be skipped to let an update through. Patch
+      # releases of Kotlin 2.4 still arrive. Take these two entries out when a CodeQL release
+      # can analyse Kotlin 2.5 (see P0-18 in the project plan). Dependabot calls the two Kotlin
+      # plugins of core/build.gradle.kts "jvm" and "plugin.spring".
+      - dependency-name: jvm
+        update-types: [version-update:semver-minor]
+      - dependency-name: plugin.spring
+        update-types: [version-update:semver-minor]
 
   - package-ecosystem: npm
     directory: /web
