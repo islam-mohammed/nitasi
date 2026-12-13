@@ -14,6 +14,12 @@ version = "0.1.0-SNAPSHOT"
 // Spring Boot brings 11.0.29 or later.
 extra["tomcat.version"] = "11.0.29"
 
+// The PostgreSQL driver 42.7.14, which Spring Boot 4.2.0 brings, has the vulnerabilities that its
+// maintainers published with 42.7.15 on 23 November 2026 (github.com/pgjdbc/pgjdbc, security
+// advisories; six rated high). The databases that the dependency scan reads did not list them on
+// 13 December 2026, so the scan passed. Remove this once Spring Boot brings 42.7.15 or later.
+extra["postgresql.version"] = "42.7.15"
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
