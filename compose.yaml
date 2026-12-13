@@ -210,7 +210,7 @@ services:
 
   # S3-compatible file storage at http://localhost:8333.
   s3:
-    image: chrislusf/seaweedfs:4.55
+    image: chrislusf/seaweedfs:4.57
     command: ["server", "-s3", "-s3.port=8333", "-dir=/data", "-ip.bind=0.0.0.0"]
     volumes:
       - s3-data:/data
