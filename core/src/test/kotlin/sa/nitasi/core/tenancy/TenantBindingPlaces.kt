@@ -21,6 +21,13 @@ object TenantBindingPlaces {
             "Binds the tenant that the request's address leads to, and only when the sign-in names that same tenant; " +
                 "for the rest of that request only",
         ),
+        // Agreed by the owner on 12 December 2026, to close known limit 14 of sign-in (option A: the tenant's own database).
+        BindingPlace(
+            "sa.nitasi.core.tenancy.signin.TenantSignedOutSessions",
+            BindingPlace.Place.WEB_REQUEST,
+            "Binds the tenant of a session that the core sealed, at an address of that same tenant, at sign-out and at the " +
+                "session's re-check, to record or find a sign-out that the instance could not be told of; for one transaction only",
+        ),
     )
 }
 

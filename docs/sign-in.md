@@ -422,7 +422,7 @@ are in [Sign-in at the core, as built (step 5)](#sign-in-at-the-core-as-built-st
 | Every 5 minutes of a session's use | On the next request the core re-checks: it uses the refresh token at the tenant's instance, checks the new tokens by the same rules, and seals the cookie again. If the instance refuses, the session ends and the request is answered 401 |
 | 30 minutes without use | The session has ended. The web app sends the person to sign in again, which is quick with a passkey |
 | 12 hours after sign-in | The session has ended, whatever its use |
-| The person signs out | The core clears the cookie and ends the session at the instance too. If the instance cannot be reached then, the instance is not told ([known limit 14](#known-limits)) |
+| The person signs out | The core clears the cookie and ends the session at the instance too. If the instance cannot be reached then, the session stays refused in the tenant's database and the instance is told once it answers ([below](#signing-out-while-the-instance-cannot-be-reached)) |
 | An account is deactivated or locked | Refused at the next re-check, so within 5 minutes. Tried for a deactivated account in step 5, and for a locked one in step 6 |
 | The instance's session is ended there by other means than Nitasi's sign-out | **Not seen by the core** (found in step 5): Zitadel goes on refreshing. [Known limit 12](#known-limits) |
 | The tenant is suspended or closed | Refused on the next request after the core's next reading of the catalogue, so within about a minute, whatever the session ([decision 8](#decisions)) |
@@ -550,6 +550,44 @@ cookie of each of these sessions at once, for six minutes, which covers a cookie
 browser before the sign-out and one that a racing re-check gave. At any other copy such a cookie
 keeps its session until its next re-check, which the instance then refuses: at most 5 minutes
 ([known limit 4](#known-limits)).
+
+### Signing out while the instance cannot be reached
+
+Built after step 6, to close what was known limit 14; the owner chose on 12 December 2026 to keep
+the record in each tenant's own database. Until the instance is told of a sign-out, it still takes
+the session's refresh token, so a copy of the cookie taken before the sign-out would go on at its
+next re-check. So when the instance cannot be told (it does not answer, or refuses to withdraw the
+token), the core:
+
+- **Keeps the sign-out in the tenant's database**, in `signed_out_session`: for every session of the
+  chain that sign-out followed, the hash of the instance's issuer and the refresh token, the same
+  key that the re-checks use, never the token itself, until the session would be over anyway (30
+  minutes after its last re-check or 12 hours after the sign-in, whichever comes first, and a minute
+  more for clocks that differ). A refused copy never re-checks again, so it can never outlast that.
+  The table follows the pattern of every tenant table; the core may read, add and delete rows, and
+  deletes a tenant's rows that are over when that tenant next records one.
+- **Looks there at every re-check**, before it asks the instance. A session found there is ended
+  (401, cookie taken away) without asking whether it may go on. Every copy of the core finds it, and
+  so does one that has just started. If the tenant's database cannot be read, the re-check is
+  answered 503 `sign_in_unavailable` and the cookie kept, as when the instance does not answer.
+- **Tells the instance** as soon as it answers: the copy of the core that signed the person out tries
+  again every 20 seconds, from memory, until the instance's session is ended and the refresh token
+  withdrawn, or the session would be over; and any copy that finds a recorded sign-out at a re-check
+  tells the instance with the refresh token that the cookie carried. After a restart only the
+  second is left; an unused refresh token is dropped by the instance itself after 30 minutes, and
+  the record keeps every copy of the cookie away from it until then.
+
+Sign-out and the re-check run before the request's tenant is bound, so `TenantSignedOutSessions`
+binds the session's tenant itself, for one transaction, and only at an address of that same tenant.
+It is the second place listed in `TenantBindingPlaces`, agreed by the owner on 12 December 2026.
+
+Two limits remain. At a copy of the core that did not sign the person out, a copy of the cookie
+keeps its session until its re-check is due, at most 5 minutes after the sign-out, the same as when
+the instance is told ([known limit 4](#known-limits)); looking in the database at every request
+instead of every re-check would cost one query per request. And a suspended or closed tenant's
+database is refused by the routing, so a sign-out there while the instance cannot be reached is
+kept in the memory of one copy of the core only; that tenant's staff are refused at its address
+anyway until it is active again.
 
 ### Where requests come from
 
@@ -711,8 +749,9 @@ so that the real Zitadel stays up for everything else on the machine:
   sends the browser to `/?sign-in=unavailable`. Once Zitadel answers again, the same cookie is
   re-checked and goes on, with a new refresh token and the same session of the instance.
 - *Signing out while Zitadel is unreachable* takes the cookie away and this copy of the core
-  refuses a copy of it at once; but the instance is never told, and its refresh token still works
-  afterwards ([known limit 14](#known-limits)).
+  refuses a copy of it at once; but the instance was never told, and its refresh token still
+  worked afterwards (known limit 14, closed since: [Signing out while the instance cannot be
+  reached](#signing-out-while-the-instance-cannot-be-reached)).
 
 **Run time.** Each cell now signs its tenants in at Zitadel, and `TenantFromAddressIT` builds a
 cell with five instances where it had none. What this added to the whole suite is in the pull
@@ -965,16 +1004,11 @@ yet be changed after setup, except through Zitadel's own console, which customer
     the first copy has just replaced is refused (401), and the web app sends the person to sign in.
     Until the gateway sends each session's requests to one copy (P1-29), or the copies share the
     answers, a cell with several copies of the core will sometimes ask someone to sign in again.
-14. **Signing out while the instance cannot be reached does not reach the instance** (found in
-    step 6). The core takes the cookie away and answers 204, and the copy of the core that signed
-    the person out refuses a copy of that cookie for six minutes. But neither the instance's session
-    nor its refresh token can be ended, and the core does not try again later: the test shows the
-    refresh token still working once Zitadel answers. After the six minutes, a copy of the cookie
-    taken before the sign-out is re-checked like any other session, and goes on until 30 minutes
-    without use or its 12 hours. It needs a copy of the cookie and an outage of Zitadel at the
-    moment of signing out. Closing it would mean keeping such a session refused until the instance
-    can be told, or until the session would be over anyway; that is a change to step 5's sign-out,
-    left to the owner.
+14. **Closed on 12 December 2026.** Signing out while the instance could not be reached did not
+    reach the instance (found in step 6): after six minutes a copy of the cookie taken before the
+    sign-out was re-checked like any other session and went on. The sign-out is now kept in the
+    tenant's database until the instance is told or the session would be over anyway ([Signing out
+    while the instance cannot be reached](#signing-out-while-the-instance-cannot-be-reached)).
 
 ## How far it scales and what it costs to replace
 
@@ -982,7 +1016,7 @@ yet be changed after setup, except through Zitadel's own console, which customer
 | --- | --- | --- |
 | Zitadel | Instances are rows in one installation, not processes: a new tenant adds no memory. Zitadel's sizing: about 512 MB and under one core per copy, and for its database about one core per 100 requests a second, with 4 cores for the peaks of password checks. Staff sign in a few times a shift, and the re-check is one request per person every 5 minutes, so a cell of a few thousand staff is far below that. Zitadel documents no limit on the number of instances; to be measured (P1-28) | Medium: weeks. The core speaks only standard OpenID Connect. Zitadel's own parts are the setup command's calls and our copy of the sign-in pages. Accounts would move by a new sign-up of each user, because second factors cannot be copied |
 | Our copy of the sign-in pages | The release's own stateless server with a patch that changes what it draws, not how much it serves: more copies are added behind the gateway, about 512 MB and under one core each (Zitadel's sizing). An extra image to build and scan: about 4 minutes uncached, needing GitHub and npm | Low: days. Drop the patch if Zitadel takes it ([sign-in-pages/README.md](../sign-in-pages/README.md)); replacing the pages themselves means writing the sign-in flows (decision 4) |
-| Sealed cookie sessions | No store, so nothing to scale: any copy of the core opens any cookie. A cookie is limited to about 4 KB, enough for what it holds: a session is about 700 characters sealed. One key should seal no more than 2^32 cookies, which is NIST's limit for AES-GCM with random nonces (SP 800-38D). A session is sealed again every 5 minutes of use, so 5,000 staff at work around the clock reach that with the sessions' key in about eight years; the session key is changed far more often. The cookie of a sign-in under way has its own key, which changes every hour (step 5). The one thing a copy of the core keeps in memory is the answers of the last minute's re-checks, a few hundred bytes for each session that re-checked; with several copies the gateway should send a session's requests to one copy ([known limit 13](#known-limits)). No new technology: the JDK's own cipher, key derivation (HKDF, JDK 25) and signature check, its HTTP client, and the JSON reader that Spring Boot brings | Low: days. A store can be put behind `SignInCheck` without changing the rest |
+| Sealed cookie sessions | No store, so nothing to scale: any copy of the core opens any cookie. The one exception is a sign-out that the instance could not be told of: a row in the tenant's database that counts for at most 31 minutes and goes at that tenant's next such sign-out, read at each re-check of that tenant's sessions, one indexed query every 5 minutes for each person at work. A cookie is limited to about 4 KB, enough for what it holds: a session is about 700 characters sealed. One key should seal no more than 2^32 cookies, which is NIST's limit for AES-GCM with random nonces (SP 800-38D). A session is sealed again every 5 minutes of use, so 5,000 staff at work around the clock reach that with the sessions' key in about eight years; the session key is changed far more often. The cookie of a sign-in under way has its own key, which changes every hour (step 5). The one thing a copy of the core keeps in memory is the answers of the last minute's re-checks, a few hundred bytes for each session that re-checked; with several copies the gateway should send a session's requests to one copy ([known limit 13](#known-limits)). No new technology: the JDK's own cipher, key derivation (HKDF, JDK 25) and signature check, its HTTP client, and the JSON reader that Spring Boot brings | Low: days. A store can be put behind `SignInCheck` without changing the rest |
 
 ## Tests that prove it
 
@@ -1000,6 +1034,14 @@ yet be changed after setup, except through Zitadel's own console, which customer
   `testSignIn`, `INVALID_TEST_SIGN_IN` and `TestSignInConfiguration` are gone, and
   `EndToEndIsolationIT`, `TenantFromAddressIT` and every `@WithTwoTenants` test sign in for real,
   through the same setup that each module's tests use.
+- **Signing out while the instance cannot be reached** ([as built](#signing-out-while-the-instance-cannot-be-reached)):
+  without a network (`SignInFlowTest`), a copy of the cookie stays refused after the six minutes of
+  memory, by another copy of the core and by one just started, the instance is told once it answers,
+  and nothing is kept past the session's end; against the real Zitadel (`SignInAtTheCoreIT`), the
+  sign-out is in the tenant's database and the instance's session is ended at the core's next turn,
+  and a second core that signed the person out and was then stopped leaves the copy refused here,
+  where this core tells the instance; and over the two-tenant setup (`SignedOutSessionsIT`), each
+  tenant finds its own sign-outs only.
 - **The setup command** (step 3): every failure part-way leaves no instance served and no tenant
   open, as `CreateTenantIT` shows for the catalogue and the database today. Each instance has the
   settings of the table above, read back from Zitadel.

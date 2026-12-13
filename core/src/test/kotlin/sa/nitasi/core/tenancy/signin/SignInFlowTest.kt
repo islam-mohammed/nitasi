@@ -40,7 +40,11 @@ class SignInFlowTest {
     private val seal = Seal(SessionKeys.of(key), clock = clock)
     private val instances = StandInInstances(clock)
     private val tenantOrigin = OriginForm.parse("NITASI_TENANT_ORIGIN", "https://{host}")
-    private val flow = SignInFlow({ SignInCell.catalogue }, SignInCell.origin, tenantOrigin, seal, instances, clock)
+    private val signedOut = KeptSignedOutSessions()
+    private val flow = core()
+
+    /** A copy of the core: each has its own memory, and all share the instances and the tenants' databases. */
+    private fun core() = SignInFlow({ SignInCell.catalogue }, SignInCell.origin, tenantOrigin, seal, instances, clock, signedOut)
 
     private val account = "348213051230990500"
 
@@ -51,7 +55,7 @@ class SignInFlowTest {
         }
 
     /** A browser at one address, as far as the core can tell. */
-    private inner class Browser(val address: String) {
+    private inner class Browser(val address: String, val core: SignInFlow = flow) {
         val cookies = linkedMapOf<String, String>()
 
         fun take(response: MockHttpServletResponse): MockHttpServletResponse {
@@ -64,7 +68,7 @@ class SignInFlowTest {
 
         fun start(lang: String? = null): Map<String, String> {
             val response = MockHttpServletResponse()
-            flow.start(request(address, "/api/sign-in/start").apply { lang?.let { addParameter("lang", it) } }, response)
+            core.start(request(address, "/api/sign-in/start").apply { lang?.let { addParameter("lang", it) } }, response)
             take(response)
             assertThat(response.status).isEqualTo(303)
             val location = URI(response.getHeader("Location")!!)
@@ -74,7 +78,7 @@ class SignInFlowTest {
 
         fun callback(vararg parameters: Pair<String, String>): MockHttpServletResponse {
             val response = MockHttpServletResponse()
-            flow.callback(request(address, "/api/sign-in/callback", cookies).apply { parameters.forEach { (name, value) -> addParameter(name, value) } }, response)
+            core.callback(request(address, "/api/sign-in/callback", cookies).apply { parameters.forEach { (name, value) -> addParameter(name, value) } }, response)
             return take(response)
         }
 
@@ -87,14 +91,14 @@ class SignInFlowTest {
 
         fun check(): Pair<SignIn, MockHttpServletResponse> {
             val response = MockHttpServletResponse()
-            val answer = flow.check(request(address, "/api/x", cookies), response)
+            val answer = core.check(request(address, "/api/x", cookies), response)
             take(response)
             return answer to response
         }
 
         fun signOut(): MockHttpServletResponse {
             val response = MockHttpServletResponse()
-            flow.signOut(request(address, "/api/sign-out", cookies, "POST"), response)
+            core.signOut(request(address, "/api/sign-out", cookies, "POST"), response)
             return take(response)
         }
 
@@ -491,6 +495,129 @@ class SignInFlowTest {
         assertThat(Browser(ADDRESS_A).signOut().status).isEqualTo(204)
         assertThat(instances.ended).hasSize(1)
     }
+
+    /** Signs [browser] out while its instance does not answer, and gives back a copy of its cookie taken before. */
+    private fun signedOutUntold(browser: Browser): Map<String, String> {
+        val kept = browser.cookies.toMap()
+        instances.answering = false
+        val out = browser.signOut()
+        assertThat(out.status).isEqualTo(204)
+        assertTakenAway(out, "__Host-nitasi-session")
+        assertThat(instances.ended).isEmpty()
+        return kept
+    }
+
+    @Test
+    fun `a sign-out that the instance cannot be told of keeps a copy of the cookie refused after this copy of the core forgets it, and tells the instance then`() {
+        val browser = signedIn()
+        val session = browser.session
+        val kept = signedOutUntold(browser)
+        assertThat(signedOut.rows.keys.map { it.first }).containsExactly(session.tenant)
+
+        // The instance answers again but has not been told yet, and this copy's memory of the sign-out has lapsed.
+        instances.answering = true
+        clock.move(Rechecks.SIGNED_OUT_KEPT.plusMinutes(1))
+        val (answer, response) = Browser(ADDRESS_A).apply { cookies.putAll(kept) }.check()
+        assertThat(answer).isEqualTo(SignIn.Invalid)
+        assertTakenAway(response, "__Host-nitasi-session")
+        // The copy that turned up carried the refresh token, so the instance is told of the sign-out now.
+        assertThat(instances.live.keys).doesNotContain(session.refreshToken)
+        assertThat(instances.live).isEmpty()
+        assertThat(instances.ended).containsExactly(session.instanceSession)
+    }
+
+    @Test
+    fun `a sign-out that the instance cannot be told of is refused by every copy of the core, and by one that has just started`() {
+        val browser = signedIn()
+        val kept = signedOutUntold(browser)
+        instances.answering = true
+
+        // Another copy, or this one restarted: it never saw the sign-out. The copy of the cookie is due for its re-check.
+        val restarted = core()
+        clock.move(SignInFlow.RECHECK_EVERY)
+        val copy = Browser(ADDRESS_A, restarted).apply { cookies.putAll(kept) }
+        assertThat(copy.check().first).isEqualTo(SignIn.Invalid)
+        assertThat(instances.live).isEmpty()
+
+        // Its own sessions go on as before.
+        assertThat(signedIn(ADDRESS_A).check().first).isInstanceOf(SignIn.Valid::class.java)
+    }
+
+    @Test
+    fun `the instance is told of a sign-out as soon as it answers again, and once`() {
+        val browser = signedIn()
+        val session = browser.session
+        signedOutUntold(browser)
+
+        flow.tellUntold()
+        assertThat(instances.live.keys).contains(session.refreshToken)
+        assertThat(instances.ended).isEmpty()
+
+        instances.answering = true
+        clock.move(Rechecks.TELL_EVERY)
+        flow.tellUntold()
+        assertThat(instances.live).isEmpty()
+        assertThat(instances.ended).containsExactly(session.instanceSession)
+
+        flow.tellUntold()
+        assertThat(instances.ended).hasSize(1)
+    }
+
+    @Test
+    fun `a sign-out is told and refused only until its session would be over anyway`() {
+        val browser = signedIn()
+        val session = browser.session
+        signedOutUntold(browser)
+        val overAt = signedOut.rows.values.single()
+        assertThat(overAt).isEqualTo(session.over.plus(Session.CLOCK_DIFFERENCE))
+
+        clock.move(Duration.between(clock.instant(), overAt))
+        assertThat(signedOut.holds(session.tenant, signedOut.rows.keys.single().second, clock.instant())).isFalse()
+        instances.answering = true
+        flow.tellUntold()
+        // Given up: by now the instance has dropped the unused refresh token by itself, and the cookie is over at the core.
+        assertThat(instances.ended).isEmpty()
+        flow.tellUntold()
+        assertThat(instances.refreshes.get()).isZero()
+    }
+
+    @Test
+    fun `when the record cannot be written this copy still refuses the cookie, and a re-check that cannot read it keeps the session for later`() {
+        val browser = signedIn()
+        signedOut.failing = true
+        val kept = signedOutUntold(browser)
+        assertThat(Browser(ADDRESS_A).apply { cookies.putAll(kept) }.check().first).isEqualTo(SignIn.Invalid)
+
+        // A session due for its re-check whose tenant's record cannot be read: refused for now, and its cookie kept.
+        instances.answering = true
+        val other = signedIn()
+        val sealed = other.cookies.toMap()
+        clock.move(SignInFlow.RECHECK_EVERY)
+        val (answer, response) = other.check()
+        assertThat(answer).isEqualTo(SignIn.Unavailable)
+        assertThat(response.getHeaders("Set-Cookie")).isEmpty()
+        assertThat(other.cookies).isEqualTo(sealed)
+
+        signedOut.failing = false
+        assertThat(other.check().first).isInstanceOf(SignIn.Valid::class.java)
+    }
+}
+
+/** The tenants' tables of signed-out sessions, in memory and shared by every copy of the core in a test. */
+internal class KeptSignedOutSessions : SignedOutSessions {
+    val rows = ConcurrentHashMap<Pair<sa.nitasi.core.tenancy.TenantId, String>, Instant>()
+
+    @Volatile var failing = false
+
+    override fun record(tenant: sa.nitasi.core.tenancy.TenantId, keys: Collection<String>, overAt: Instant, now: Instant) {
+        if (failing) throw SignInUnavailable("the tenant's database does not answer")
+        keys.forEach { rows.putIfAbsent(tenant to it, overAt) }
+    }
+
+    override fun holds(tenant: sa.nitasi.core.tenancy.TenantId, key: String, now: Instant): Boolean {
+        if (failing) throw SignInUnavailable("the tenant's database does not answer")
+        return rows[tenant to key]?.isAfter(now) == true
+    }
 }
 
 /** A clock that the test moves. */
@@ -571,12 +698,14 @@ internal class StandInInstances(private val clock: Clock) : InstanceCalls {
     }
 
     override fun endSession(instance: InstanceOfAddress, idToken: String): Boolean {
+        if (!answering) return false
         val content = json.readTree(java.util.Base64.getUrlDecoder().decode(idToken.split('.')[1]))
         ended += content.path("sid").asString()
         return true
     }
 
     override fun revoke(instance: InstanceOfAddress, refreshToken: String): Boolean {
+        if (!answering) return false
         revoked += refreshToken
         live.remove(refreshToken)
         return true
