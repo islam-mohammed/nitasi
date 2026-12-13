@@ -26,6 +26,8 @@ jobs:
 
     services:
       postgres:
+        # The same version as compose.yaml and images.yml. An update of compose.yaml does not
+        # change this line, and the database tests then keep running on the old version.
         image: postgres:18
         env:
           POSTGRES_DB: nitasi

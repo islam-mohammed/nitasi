@@ -8,6 +8,17 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Kotlin 2.5 is held back (13 December 2026). CodeQL 2.27.6, the newest release that day,
+      # stops with "Kotlin version 2.5.0 is too recent. CodeQL currently supports versions below
+      # 2.4.30", and the code analysis is not to be skipped to let an update through. Patch
+      # releases of Kotlin 2.4 still arrive. Take these two entries out when a CodeQL release
+      # can analyse Kotlin 2.5 (see P0-18 in the project plan). Dependabot calls the two Kotlin
+      # plugins of core/build.gradle.kts "jvm" and "plugin.spring".
+      - dependency-name: jvm
+        update-types: [version-update:semver-minor]
+      - dependency-name: plugin.spring
+        update-types: [version-update:semver-minor]
 
   - package-ecosystem: npm
     directory: /web
@@ -41,6 +52,19 @@ updates:
     directories: ["/", "/.devcontainer"]
     schedule:
       interval: weekly
+    ignore:
+      # PostgreSQL 19 is held back (13 December 2026), for three reasons found that day:
+      # - Zitadel 4.22 supports PostgreSQL 14 to 18 (its "Database" page), and its database in
+      #   compose.yaml uses the same image.
+      # - Production's version is decided with the hosting (P1-29). Oracle Cloud's managed
+      #   PostgreSQL offers 18 and not yet 19, and the tests of the separation between customers
+      #   must run on the version that production runs.
+      # - Flyway 12.11 is verified up to PostgreSQL 18 and only warns on 19; 19.0 is the first
+      #   release of 19.
+      # Take this entry out when those have moved. Then change the pipeline's own database too
+      # (.github/workflows/ci.yml and images.yml): Dependabot's update changes compose.yaml only.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
 
   # The base images of our own container images.
   - package-ecosystem: docker
