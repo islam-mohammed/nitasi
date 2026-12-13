@@ -8,7 +8,7 @@
 # secrets store. The dev container (.devcontainer) starts these same services.
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       # The superuser, for setting up and inspecting only. The core never uses it.
       POSTGRES_DB: nitasi
@@ -67,13 +67,13 @@ services:
   # with keys that zitadel-keys makes on first start into local/generated/zitadel, which git
   # ignores. Nothing secret about them is committed.
   zitadel-keys:
-    image: postgres:18
+    image: postgres:19
     entrypoint: ["sh", "/local/zitadel-keys.sh"]
     volumes:
       - ./local:/local
 
   zitadel-db:
-    image: postgres:18
+    image: postgres:19
     environment:
       # The superuser of this container, for its setup script only. Zitadel never uses it.
       POSTGRES_USER: postgres
