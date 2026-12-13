@@ -18,6 +18,9 @@ import sa.nitasi.core.tenancy.signin.CoreSignInSettings
 import sa.nitasi.core.tenancy.signin.ZitadelInstanceCalls
 import sa.nitasi.core.tenancy.signin.Seal
 import sa.nitasi.core.tenancy.signin.SignInFlow
+import sa.nitasi.core.tenancy.signin.TenantSignedOutSessions
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.transaction.support.TransactionTemplate
 import sa.nitasi.migrate.RawSettings
 import java.time.Clock
 import sa.nitasi.core.tenancy.routing.SignInPage
@@ -46,7 +49,7 @@ internal class TenancyWebConfiguration {
 
     /** Sign-in and sign-out at the core, at each tenant's own instance (P1-02 step 5). */
     @Bean
-    fun signInFlow(routing: TenantRouting, settings: CoreSignInSettings): SignInFlow {
+    fun signInFlow(routing: TenantRouting, settings: CoreSignInSettings, jdbc: JdbcClient, transactions: TransactionTemplate): SignInFlow {
         val clock = Clock.systemUTC()
         return SignInFlow(
             catalogue = { routing.catalogue.snapshot },
@@ -55,7 +58,8 @@ internal class TenancyWebConfiguration {
             seal = Seal(settings.sessionKeys, clock = clock),
             calls = ZitadelInstanceCalls(settings.zitadel, settings.tenantOrigin, ApplicationKeys(settings.keysDirectory), clock),
             clock = clock,
-        )
+            signedOutSessions = TenantSignedOutSessions(jdbc, transactions),
+        ).apply { startTellingUntold() }
     }
 
     /** The check of every request after sign-in: the session cookie that the core sealed, re-checked every five minutes. */

@@ -6,10 +6,14 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.web.server.context.WebServerApplicationContext
+import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import sa.nitasi.core.NitasiCoreApplication
 import sa.nitasi.core.SyntheticTenant
 import sa.nitasi.core.TwoTenantCell
 import sa.nitasi.core.tenancy.routing.TenantRouting
@@ -20,8 +24,10 @@ import sa.nitasi.migrate.SignInSettings
 import sa.nitasi.migrate.TestSignIn
 import java.net.URI
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
+import java.util.HexFormat
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
@@ -289,8 +295,14 @@ internal class SignInAtTheCoreIT(
         assertThat(sessionIn(browser).instanceSession).isEqualTo(session.instanceSession)
     }
 
+    /** How many sign-outs of [tenant] its database keeps under the key of [session] at [tenant]'s address. */
+    private fun recorded(tenant: SyntheticTenant, session: Session): Long {
+        val key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest("${callsAt(tenant).first.issuer}\n${session.refreshToken}".toByteArray(Charsets.UTF_8)))
+        return tenant.database.asAdmin { it.queryForObject("select count(*) from signed_out_session where tenant_id = ? and token_hash = ?", Long::class.java, tenant.id.value, key)!! }
+    }
+
     @Test
-    fun `signing out while the instance cannot be reached takes the cookie away, and leaves the instance's refresh token alive - on record`() {
+    fun `signing out while the instance cannot be reached keeps the session refused in the tenant's database, and the instance is told once it answers`() {
         val browser = signedIn(cell.clinicB)
         val session = sessionIn(browser)
         val copy = browserAt(cell.clinicB).apply { cookies.putAll(browser.cookies) }
@@ -299,18 +311,68 @@ internal class SignInAtTheCoreIT(
             val out = browser.post(TenantFromAddress.SIGN_OUT_PATH)
             assertThat(out.status).isEqualTo(204)
             assertThat(browser.cookies).isEmpty()
-            // This copy of the core refuses a copy of the cookie at once.
+            // This copy of the core refuses a copy of the cookie at once, and every copy finds the sign-out in the tenant's database.
             assertSignInRequired(copy.get(WHO))
+            assertThat(recorded(cell.clinicB, session)).isEqualTo(1)
+            assertThat(pages.sessionExists(cell.clinicB, session.instanceSession)).isTrue()
         } finally {
             relay.restore()
         }
-        // But the instance was never told: the refresh token still works there. Once this copy of the
-        // core stops refusing the cookie (six minutes) a copy taken before sign-out would be re-checked
-        // and go on. Recorded in docs/sign-in.md (known limit 14); if this changes, change the text.
+        // Told at the core's next turn: the instance's session ends, and its refresh token is withdrawn.
+        val until = Instant.now().plus(Rechecks.TELL_EVERY.multipliedBy(3))
+        while (pages.sessionExists(cell.clinicB, session.instanceSession) && Instant.now().isBefore(until)) Thread.sleep(1000)
+        assertThat(pages.sessionExists(cell.clinicB, session.instanceSession)).describedAs("the instance's session, %s after it answers again", Rechecks.TELL_EVERY.multipliedBy(3)).isFalse()
         val (instance, calls) = callsAt(cell.clinicB)
-        val answer = calls.refresh(instance, session.refreshToken)
-        assertThat(answer).isInstanceOf(InstanceCalls.Answer.Tokens::class.java)
-        calls.revoke(instance, (answer as InstanceCalls.Answer.Tokens).refreshToken)
+        assertThat(calls.refresh(instance, session.refreshToken)).isInstanceOf(InstanceCalls.Answer.Refused::class.java)
+    }
+
+    /**
+     * Another copy of the core, over the same cell and Zitadel, reaching Zitadel through [through].
+     * Started as the core starts, with nothing of this core's memory: stopping it and starting
+     * another is what a restart does.
+     */
+    private fun anotherCopy(through: ZitadelRelay): ConfigurableApplicationContext {
+        val settings = cell.coreSettings() + mapOf(
+            SignInSettings.API_URL to through.url,
+            "server.port" to "0",
+            "management.server.port" to "0",
+            "nitasi.tenancy.catalogue-refresh" to "1h",
+        )
+        // As arguments, which come before the machine's variables and application.yaml, as a test's own settings do.
+        return SpringApplicationBuilder(NitasiCoreApplication::class.java).run(*settings.map { (name, value) -> "--$name=$value" }.toTypedArray())
+    }
+
+    @Test
+    fun `a sign-out that the instance could not be told of is refused by a copy of the core that never saw it, as after a restart, and that copy tells the instance`() {
+        val itsOwnRelay = ZitadelRelay(TestSignIn.settings().apiUrl)
+        val session: Session
+        val copy: BrowserAt
+        try {
+            anotherCopy(itsOwnRelay).use { other ->
+                val otherPort = (other as WebServerApplicationContext).webServer!!.port
+                val browser = cell.signedIn(otherPort, cell.hospital)
+                session = sessionIn(browser)
+                // A copy of the cookie, which will come to this copy of the core.
+                copy = browserAt(cell.hospital).apply { cookies.putAll(browser.cookies) }
+                itsOwnRelay.cut()
+                assertThat(browser.post(TenantFromAddress.SIGN_OUT_PATH).status).isEqualTo(204)
+                assertThat(recorded(cell.hospital, session)).isEqualTo(1)
+            }
+            // That copy is stopped: what it remembered of the sign-out, and its turns of telling the instance, are gone.
+        } finally {
+            itsOwnRelay.close()
+        }
+        // Here, with the instance answering, the copy of the cookie is due for its re-check. Without the
+        // record the instance would take its refresh token and the session would go on.
+        assertThat(pages.sessionExists(cell.hospital, session.instanceSession)).isTrue()
+        asIfEarlier(copy, session, made = 301, rechecked = 301)
+        assertSignInRequired(copy.get(WHO))
+        assertThat(copy.cookies).isEmpty()
+
+        // The copy carried the refresh token, and this copy of the core told the instance with it.
+        assertThat(pages.sessionExists(cell.hospital, session.instanceSession)).isFalse()
+        val (instance, calls) = callsAt(cell.hospital)
+        assertThat(calls.refresh(instance, session.refreshToken)).isInstanceOf(InstanceCalls.Answer.Refused::class.java)
     }
 
     @Test

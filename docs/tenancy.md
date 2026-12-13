@@ -207,7 +207,11 @@ to that customer's audit log.
   (`TenantBindingRuleTest`) names every class in the core that uses `TenantBinder` and is not in
   `TenantBindingPlaces`, which lists each place with what it binds from and why. Any use counts,
   including a reference to the function, and a lambda or object counts as the class it is written
-  in. Step 7 listed the first place, the web request (`TenantFromAddress`). Planted classes prove
+  in. Step 7 listed the first place, the web request (`TenantFromAddress`). The second is part of
+  the same place, a web request after sign-in: `TenantSignedOutSessions` binds the tenant of a
+  sealed session, at an address of that same tenant, for one transaction at sign-out and at the
+  session's re-check, which run before `TenantFromAddress` binds anything (sign-in.md, "Signing out
+  while the instance cannot be reached"; agreed by the owner on 12 December 2026). Planted classes prove
   the rule names each way Kotlin can write a binding.
 - **What the build rule cannot see:** reflection, and a listed place that passes the binder on
   to other code through a function of its own. Both are left to review.
