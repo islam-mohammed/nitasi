@@ -171,6 +171,11 @@ describe.each(languages)('the sign-in journey in %s', (language) => {
     answers['/api/signed-in'] = signedIn;
     const { text } = openIn(language);
     await screen.findByText(account);
+    // The screen starts to listen for the tab in an effect, and that effect can run a moment after
+    // the name is on the page. A person cannot come back to a tab that fast, but a test can: now
+    // and then the event went out before anything listened, and the notice never came. Let the
+    // effects run first.
+    await act(async () => {});
 
     answers['/api/signed-in'] = signedOut;
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
