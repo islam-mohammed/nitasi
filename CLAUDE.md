@@ -210,9 +210,16 @@ grant select, insert, update on example to nitasi_core;
   refuses the left and right forms and any class that Tailwind does not know. Never build a class
   name from pieces: Tailwind makes CSS only for names it finds written out.
 - Each screen gets a test in Arabic and in English.
-- The approved UI primitives are the shadcn/ui components in `web/src/components/ui`, built on
-  Base UI. Use one wherever it fits; write an element by hand only where none exists, and say so
-  in the pull request.
+- Every part of the interface that a screen draws is a shadcn/ui component from
+  `web/src/components/ui` (built on Base UI): a button, a field, a label, a select, a dialog, a
+  table, a card, an alert and the rest. The owner's decision, 12 December 2026. Never write one
+  by hand in a screen, and never import Base UI or another component library there. If the
+  component is not in the folder yet, add it first. Only the structure of a page and its text are
+  plain HTML (`main`, `header`, `h1`, `p`, `ul`). What shadcn/ui does not have, such as a tooth
+  chart, is put together from these components; say so in the pull request.
+- `npm run lint` refuses, outside that folder, an element that shadcn/ui has a component for
+  (`button`, `input`, `select`, `label`, `table`, `dialog` and others) and any import of Base UI.
+  Never weaken that rule to make a screen pass.
 - Add a component with `npm run shadcn -- add <name>` in `web/`, then run
   `node scripts/shadcn-tokens.ts` to give it our colour names, and fix what lint still refuses.
   Never accept a change to `styles.css` from the tool, never weaken a rule for a copied component,
