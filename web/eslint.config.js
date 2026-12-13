@@ -26,6 +26,60 @@ const tokens = [...readFileSync(new URL('./src/styles.css', import.meta.url), 'u
   .filter((name, i, all) => all.indexOf(name) === i)
   .sort((a, b) => b.length - a.length);
 
+const writtenByHand = [
+  {
+    selector: `Literal[value=/${colour}|${colourFunction}/]`,
+    message: `A colour written by hand. ${byHand}`,
+  },
+  {
+    selector: `TemplateElement[value.raw=/${colour}|${colourFunction}/]`,
+    message: `A colour written by hand. ${byHand}`,
+  },
+  {
+    selector: "JSXAttribute[name.name='style']",
+    message: `An inline style gets round the tokens. Use classes. ${byHand}`,
+  },
+];
+
+// Every part of the interface that a screen draws is a shadcn/ui component from src/components/ui
+// (CLAUDE.md, "Web conventions"). These are the elements that shadcn/ui has a component for, each
+// with the name to give `npm run shadcn -- add` when the component is not in the folder yet. The
+// names were read from the registry with `npm run shadcn -- search @shadcn`.
+const shadcnFor = {
+  button: 'button',
+  input: 'input, checkbox, radio-group, switch or slider',
+  textarea: 'textarea',
+  select: 'select, native-select or combobox',
+  option: 'select, native-select or combobox',
+  optgroup: 'select, native-select or combobox',
+  datalist: 'combobox',
+  label: 'label or field',
+  fieldset: 'field',
+  legend: 'field',
+  dialog: 'dialog, alert-dialog or sheet',
+  table: 'table',
+  thead: 'table',
+  tbody: 'table',
+  tfoot: 'table',
+  tr: 'table',
+  th: 'table',
+  td: 'table',
+  caption: 'table',
+  hr: 'separator',
+  progress: 'progress',
+  meter: 'progress',
+  details: 'collapsible or accordion',
+  summary: 'collapsible or accordion',
+  kbd: 'kbd',
+};
+
+const elementsOfItsOwn = Object.entries(shadcnFor).map(([element, component]) => ({
+  selector: `JSXOpeningElement[name.name='${element}']`,
+  message:
+    `A <${element}> that a screen writes itself. Use the shadcn/ui component in src/components/ui ` +
+    `(${component}). If it is not there yet, add it first: npm run shadcn -- add <name>.`,
+}));
+
 export default tseslint.config(
   { ignores: ['dist', 'coverage'] },
   {
@@ -86,19 +140,27 @@ export default tseslint.config(
           ],
         },
       ],
-      'no-restricted-syntax': [
+      'no-restricted-syntax': ['error', ...writtenByHand],
+    },
+  },
+  {
+    // The screens: all of src but the shared components and the tests. Only the structure of a
+    // page and its text are plain HTML there (main, header, h1, p, ul).
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/components/ui/**', 'src/**/*.test.{ts,tsx}'],
+    rules: {
+      // Given again in full: for one file, the later setting of a rule replaces the earlier one.
+      'no-restricted-syntax': ['error', ...writtenByHand, ...elementsOfItsOwn],
+      'no-restricted-imports': [
         'error',
         {
-          selector: `Literal[value=/${colour}|${colourFunction}/]`,
-          message: `A colour written by hand. ${byHand}`,
-        },
-        {
-          selector: `TemplateElement[value.raw=/${colour}|${colourFunction}/]`,
-          message: `A colour written by hand. ${byHand}`,
-        },
-        {
-          selector: "JSXAttribute[name.name='style']",
-          message: `An inline style gets round the tokens. Use classes. ${byHand}`,
+          patterns: [
+            {
+              regex: '^@base-ui/',
+              message:
+                'Base UI is the inside of the shared components. A screen uses the shadcn/ui component in src/components/ui.',
+            },
+          ],
         },
       ],
     },
