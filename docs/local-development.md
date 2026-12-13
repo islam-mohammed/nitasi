@@ -13,7 +13,7 @@ provider, and every piece of data is synthetic.
 | Apache Kafka 4.4 | Event log fed by the outbox | `localhost:9092` | `kafka:19092` |
 | Zitadel 4.21, with its sign-in pages | Sign-in ([sign-in.md](sign-in.md)) | http://login.nitasi.localhost:8180 | See below |
 | Temporal (dev server) | Long-running workflows | `localhost:7233`, UI http://localhost:8233 | `temporal:7233` |
-| SeaweedFS 4.55 | S3-compatible file storage | http://localhost:8333 | http://s3:8333 |
+| SeaweedFS 4.57 | S3-compatible file storage | http://localhost:8333 | http://s3:8333 |
 
 Local user names and passwords are in `compose.yaml`. They are for a laptop only and are not
 secrets. Temporal's dev server keeps its state in memory, so it starts empty after a restart.
