@@ -3,18 +3,18 @@
 # `docker compose build zitadel-login`, or:
 #
 #   docker build -f sign-in-pages/Dockerfile sign-in-pages \
-#     --build-context nitasi_tokens=web/src -t nitasi/zitadel-login:v4.21.0
+#     --build-context nitasi_tokens=web/src -t nitasi/zitadel-login:v4.22.0
 #
 # Zitadel and the sign-in pages always run at the same version. To move to a new release, change
 # ZITADEL_VERSION and ZITADEL_COMMIT here and in compose.yaml, and bring nitasi.patch up to
 # date (sign-in-pages/README.md).
 
-ARG ZITADEL_VERSION=v4.21.0
+ARG ZITADEL_VERSION=v4.22.0
 
 FROM node:24-alpine AS build
 ARG ZITADEL_VERSION
 # The commit that the release tag points to. The build stops if the tag has moved.
-ARG ZITADEL_COMMIT=09bc53d6b7ff8008fa412aa785abde111fe775dd
+ARG ZITADEL_COMMIT=f880ef0fb5d9036863b7ff8215fbf01ee90db53f
 RUN apk add --no-cache git
 WORKDIR /src
 # Only what the sign-in pages need: their own source, the two packages they use, and the protocol
