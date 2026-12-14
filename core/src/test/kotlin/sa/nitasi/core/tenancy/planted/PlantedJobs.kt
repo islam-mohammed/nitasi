@@ -12,20 +12,20 @@ import java.time.Duration
 class AJobOfItsOwn : TenantJob<Unit> {
     override val name = "planted"
     override fun forTenant() {}
-    override fun afterRound(turns: List<TenantTurn<Unit>>): Duration = Duration.ofSeconds(1)
+    override fun afterRound(turns: List<TenantTurn<Unit>>, lastPause: Duration): Duration = Duration.ofSeconds(1)
 }
 
 object AJobAsAnObject : TenantJob<Int> {
     override val name = "planted"
     override fun forTenant() = 1
-    override fun afterRound(turns: List<TenantTurn<Int>>): Duration = Duration.ofSeconds(1)
+    override fun afterRound(turns: List<TenantTurn<Int>>, lastPause: Duration): Duration = Duration.ofSeconds(1)
 }
 
 class MakesAJobInside {
     fun job(): TenantJob<Unit> = object : TenantJob<Unit> {
         override val name = "planted"
         override fun forTenant() {}
-        override fun afterRound(turns: List<TenantTurn<Unit>>): Duration = Duration.ofSeconds(1)
+        override fun afterRound(turns: List<TenantTurn<Unit>>, lastPause: Duration): Duration = Duration.ofSeconds(1)
     }
 }
 
@@ -33,7 +33,7 @@ class MakesAJobInside {
 open class AJobToExtend : TenantJob<Unit> {
     override val name = "planted"
     override fun forTenant() {}
-    override fun afterRound(turns: List<TenantTurn<Unit>>): Duration = Duration.ofSeconds(1)
+    override fun afterRound(turns: List<TenantTurn<Unit>>, lastPause: Duration): Duration = Duration.ofSeconds(1)
 }
 
 class ExtendsAJob : AJobToExtend()

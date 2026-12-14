@@ -18,6 +18,8 @@ import sa.nitasi.core.tenancy.routing.ScratchCell
 import java.net.ServerSocket
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The runner of scheduled jobs over real databases (docs/events.md, "The runner, as designed"):
@@ -34,7 +36,6 @@ internal class TenantJobRunnerIT {
     private val clinicA get() = cell.clinicA
     private val clinicB get() = cell.clinicB
     private val hospital get() = cell.hospital
-    private val wait = Duration.ofSeconds(30)
 
     @BeforeAll
     fun createCell() = cell.create()
@@ -48,13 +49,16 @@ internal class TenantJobRunnerIT {
         return routing
     }
 
-    private fun runner(routing: ScratchCell.Routing) = TenantJobRunner(routing.catalogue::snapshot, routing.transactions)
+    private fun runner(routing: ScratchCell.Routing, jobs: List<TenantJob<*>> = emptyList()) =
+        TenantJobRunner(routing.catalogue::snapshot, routing.transactions, jobs, lookEvery = Duration.ofMillis(100))
 
-    private fun <T> job(work: () -> T) = object : TenantJob<T> {
+    private fun <T> job(every: Duration = Duration.ofSeconds(1), work: () -> T) = object : TenantJob<T> {
         override val name = "a test"
         override fun forTenant(): T = work()
-        override fun afterRound(turns: List<TenantTurn<T>>): Duration = Duration.ofSeconds(1)
+        override fun afterRound(turns: List<TenantTurn<T>>, lastPause: Duration): Duration = every
     }
+
+    private fun <T> TenantJobRunner.oneRound(job: TenantJob<T>): List<TenantTurn<T>> = roundOfEachDatabase(job).values.flatten()
 
     /** What one turn found: the tenant bound, the tenant the database was told, the transaction, and whose rows it could read. */
     private class Seen(val bound: TenantId, val toldTheDatabase: String, val inATransaction: Boolean, val transaction: Long, val tenantsVisible: List<UUID>)
@@ -71,7 +75,7 @@ internal class TenantJobRunnerIT {
             )
         }
 
-        val turns = runner(routing).round(job, wait)
+        val turns = runner(routing).oneRound(job)
 
         assertThat(turns.map { it.tenant }).containsExactlyInAnyOrder(clinicA, clinicB, hospital)
         val seen = turns.map { turn ->
@@ -94,7 +98,7 @@ internal class TenantJobRunnerIT {
         try {
             assertThat(routing.refresh()).isTrue()
 
-            val turns = runner(routing).round(job { CurrentTenant.get() }, wait)
+            val turns = runner(routing).oneRound(job { CurrentTenant.get() })
 
             assertThat(turns.map { it.tenant }).containsExactlyInAnyOrder(clinicA, hospital)
         } finally {
@@ -113,7 +117,7 @@ internal class TenantJobRunnerIT {
             if (CurrentTenant.get() == clinicB) throw IllegalStateException("a synthetic failure")
         }
 
-        val turns = runner(routing).round(job, wait).associateBy { it.tenant }
+        val turns = runner(routing).oneRound(job).associateBy { it.tenant }
 
         assertThat((turns.getValue(clinicB) as TenantTurn.Failed).failure).hasMessage("a synthetic failure")
         assertThat(turns.getValue(clinicA)).isInstanceOf(TenantTurn.Done::class.java)
@@ -135,7 +139,7 @@ internal class TenantJobRunnerIT {
                 cell.addTenant("jobs-lost-$it-${System.nanoTime()}", cell.shared, nowhere, "shared", "عيادة تجريبية تائهة", "Synthetic Lost Clinic")
             }
             started().use { routing ->
-                val turns = runner(routing).round(job { CurrentTenant.get() }, wait).associateBy { it.tenant }
+                val turns = runner(routing).oneRound(job { CurrentTenant.get() }).associateBy { it.tenant }
 
                 lost.forEach { tenant ->
                     assertThat((turns.getValue(tenant) as TenantTurn.NotServed).reason).isEqualTo(TenantNotServed.Reason.DATABASE_UNREACHABLE)
@@ -150,37 +154,45 @@ internal class TenantJobRunnerIT {
     }
 
     @Test
-    fun `a database that stops answering holds up its own tenants only, and is left out of the rounds until it is done`() {
+    fun `a database that stops answering holds up its own rounds only, and is worked again once it answers`() {
         FreezableProxy(cell.serverHost, cell.serverPort).use { proxy ->
             val behindTheProxy = cell.registerAt(proxy.host, proxy.port, cell.shared, "shared")
             try {
                 val frozen = cell.addTenant("jobs-frozen-${System.nanoTime()}", cell.shared, behindTheProxy, "shared", "عيادة تجريبية متوقفة", "Synthetic Frozen Clinic")
                 started(waitForConnection = Duration.ofSeconds(5)).use { routing ->
-                    val runner = runner(routing)
-                    val job = job { CurrentTenant.get() }
-                    assertThat(runner.round(job, wait).filterIsInstance<TenantTurn.Done<TenantId>>().map { it.tenant }).contains(frozen, clinicA, hospital)
-
-                    // The server stops passing bytes and keeps its connections open: no error comes back.
-                    proxy.frozen = true
-                    val began = System.nanoTime()
-                    val turns = runner.round(job, Duration.ofSeconds(2))
-                    val took = Duration.ofNanos(System.nanoTime() - began)
-
-                    assertThat(took).describedAs("the round waits its limit, not for the frozen database").isLessThan(Duration.ofSeconds(4))
-                    assertThat(turns.filterIsInstance<TenantTurn.Done<TenantId>>().map { it.tenant }).contains(clinicA, clinicB, hospital).doesNotContain(frozen)
-
-                    // While its turn is still held, the next round leaves that database out and does not wait for it.
-                    val next = runner.round(job, wait)
-                    assertThat(next.filterIsInstance<TenantTurn.Skipped>().map { it.tenant }).containsExactly(frozen)
-                    assertThat(next.filterIsInstance<TenantTurn.Done<TenantId>>().map { it.tenant }).contains(clinicA, clinicB, hospital)
-
-                    // Once it answers again, it is worked again.
-                    proxy.thaw()
-                    val again = (1..60).any {
-                        Thread.sleep(500)
-                        runner.round(job, wait).any { it is TenantTurn.Done<*> && it.tenant == frozen }
+                    val done = ConcurrentHashMap<TenantId, AtomicInteger>()
+                    val job = object : TenantJob<TenantId> {
+                        override val name = "a test"
+                        override fun forTenant(): TenantId = routing.jdbc.queryForObject("select id from tenant", UUID::class.java)!!.let(TenantId::of)
+                        override fun afterRound(turns: List<TenantTurn<TenantId>>, lastPause: Duration): Duration {
+                            turns.filterIsInstance<TenantTurn.Done<TenantId>>().forEach { done.computeIfAbsent(it.tenant) { AtomicInteger() }.incrementAndGet() }
+                            return Duration.ofMillis(50)
+                        }
                     }
-                    assertThat(again).describedAs("the database is worked again once it answers").isTrue()
+                    val runner = runner(routing, listOf(job))
+                    try {
+                        runner.start()
+                        val count = { tenant: TenantId -> done[tenant]?.get() ?: 0 }
+                        assertThat(eventually { count(frozen) >= 1 && count(hospital) >= 1 }).isTrue()
+
+                        // The server stops passing bytes and keeps its connections open: no error comes back.
+                        proxy.frozen = true
+                        Thread.sleep(500)
+                        val frozenBefore = count(frozen)
+                        val hospitalBefore = count(hospital)
+                        val clinicBefore = count(clinicA)
+                        Thread.sleep(3_000)
+
+                        assertThat(count(frozen)).describedAs("rounds of the frozen database").isEqualTo(frozenBefore)
+                        assertThat(count(hospital) - hospitalBefore).describedAs("rounds of the hospital's database meanwhile").isGreaterThanOrEqualTo(5)
+                        assertThat(count(clinicA) - clinicBefore).describedAs("rounds of the clinics' own database meanwhile").isGreaterThanOrEqualTo(5)
+
+                        proxy.thaw()
+                        assertThat(eventually { count(frozen) > frozenBefore }).describedAs("the database is worked again once it answers").isTrue()
+                    } finally {
+                        proxy.thaw()
+                        runner.close()
+                    }
                 }
             } finally {
                 proxy.thaw()
@@ -188,4 +200,6 @@ internal class TenantJobRunnerIT {
             }
         }
     }
+
+    private fun eventually(condition: () -> Boolean): Boolean = (1..120).any { if (condition()) true else { Thread.sleep(250); false } }
 }

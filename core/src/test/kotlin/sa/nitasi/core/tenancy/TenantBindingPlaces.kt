@@ -32,8 +32,9 @@ object TenantBindingPlaces {
         BindingPlace(
             "sa.nitasi.core.tenancy.jobs.TenantJobRunner",
             BindingPlace.Place.SCHEDULED_JOB_RUNNER,
-            "Runs each declared job (TenantJobs) once for each tenant that the catalogue lists as active, each turn in a " +
-                "transaction of its own with that tenant bound; no job names a tenant, and no module can ask for a round",
+            "Runs each declared job (TenantJobs) in rounds for each tenant that the catalogue lists as active, once a round, " +
+                "or a few times more within half a second when the job says the tenant has more to do; each turn in a transaction " +
+                "of its own with that tenant bound; no job names a tenant, and no module can ask for a round",
         ),
     )
 }
