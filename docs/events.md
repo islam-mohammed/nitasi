@@ -135,6 +135,18 @@ reviewed place, and no later job adds another; each later job adds a line to the
 The build rule (`TenantBindingRuleTest`) then lists the runner as the third place in the core, with
 its reason. The relay itself never uses `TenantBinder`.
 
+**As built (step 2).** A job implements `TenantJob` (`sa.nitasi.core.tenancy`): `forTenant` is the
+turn, `hasMore` asks for another turn, `beforeRound` and `afterRound` come before and after each
+round, and `afterRound` returns the pause. What each turn ended as is a `TenantTurn`: done, not
+served, failed or skipped. The runner is `TenantJobRunner` in `tenancy.jobs`, listed in
+`TenantBindingPlaces` as `SCHEDULED_JOB_RUNNER`. It finds the jobs among the core's beans when it
+starts, and none is required. The list of jobs is `TenantJobs`, empty until the relay (step 4), and
+`TenantJobsRuleTest` names any class in the core that implements `TenantJob` and is not listed,
+proven on planted jobs written as a class, an object, an object inside a function and a subclass.
+`TenantJobRunnerTest` shows the rules of the runner without a database; `TenantJobRunnerIT` shows a
+turn's binding, transaction and rows over a scratch cell, and a database that cannot be reached or
+stops answering.
+
 ## One tenant's turn
 
 Inside the transaction that the runner opened, with the tenant bound:

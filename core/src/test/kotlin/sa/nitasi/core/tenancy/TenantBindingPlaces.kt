@@ -28,6 +28,13 @@ object TenantBindingPlaces {
             "Binds the tenant of a session that the core sealed, at an address of that same tenant, at sign-out and at the " +
                 "session's re-check, to record or find a sign-out that the instance could not be told of; for one transaction only",
         ),
+        // Agreed by the owner on 14 December 2026, for P1-07 (docs/events.md, "How it reaches each customer's rows", option A).
+        BindingPlace(
+            "sa.nitasi.core.tenancy.jobs.TenantJobRunner",
+            BindingPlace.Place.SCHEDULED_JOB_RUNNER,
+            "Runs each declared job (TenantJobs) once for each tenant that the catalogue lists as active, each turn in a " +
+                "transaction of its own with that tenant bound; no job names a tenant, and no module can ask for a round",
+        ),
     )
 }
 
