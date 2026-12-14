@@ -23,6 +23,15 @@ nitasi:
     # NITASI_CREDENTIAL_<NAME>_USER and _PASSWORD until the secrets store exists (P1-30).
     # Migrations run in a separate step (`migrate`), with their own settings.
 
+  # The outbox relay (docs/events.md, "Settings") publishes each tenant's events to Kafka. Kafka's
+  # address always comes from the environment and has no default, so a deployment that forgot it
+  # fails at start instead of keeping every event in the outbox. The core starts and serves
+  # patients while Kafka cannot be reached; the events wait. Only a developer machine and the
+  # pipeline say PLAINTEXT.
+  events:
+    kafka-bootstrap: ${NITASI_KAFKA_BOOTSTRAP}
+    kafka-security-protocol: ${NITASI_KAFKA_SECURITY_PROTOCOL:SSL}
+
   # Sign-in (docs/sign-in.md, "Sign-in at the core, as built (step 5)") reads its settings, like
   # every secret, as they are written in the environment: NITASI_ZITADEL_API_URL (Zitadel inside the
   # cell), NITASI_SIGN_IN_ORIGIN and NITASI_TENANT_ORIGIN, NITASI_SIGN_IN_KEYS_DIR (the core's key
@@ -63,3 +72,10 @@ management:
     # which the routing refuses by design. The `tenancy` check replaces it.
     db:
       enabled: false
+
+logging:
+  level:
+    # Kafka's client says a great deal at INFO, and repeats a warning each second while Kafka cannot
+    # be reached. The relay says once that Kafka is unavailable and once that it is back.
+    org.apache.kafka: warn
+    org.apache.kafka.clients.NetworkClient: error

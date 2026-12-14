@@ -18,6 +18,11 @@ NITASI_CREDENTIAL_LOCAL_CORE_NITASI_SHARED_01_PASSWORD: nitasi-local-only
 NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_USER: nitasi_core_dedicated_01
 NITASI_CREDENTIAL_LOCAL_CORE_NITASI_DEDICATED_01_PASSWORD: nitasi-local-only
 
+# The local Kafka of compose.yaml (docs/events.md). The dev container sets NITASI_KAFKA_BOOTSTRAP to
+# kafka:19092, which comes first. The local Kafka has no certificate.
+NITASI_KAFKA_BOOTSTRAP: localhost:9092
+NITASI_KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+
 # Sign-in at the core (docs/sign-in.md, "Sign-in at the core, as built (step 5)"), as -Plocal gives
 # them to create-tenant. Zitadel is reached past its proxy, as inside the cell; the dev container
 # sets NITASI_ZITADEL_API_URL to http://zitadel:8080, which comes first. The keys directory is the

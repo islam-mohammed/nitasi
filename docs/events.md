@@ -1,6 +1,7 @@
 # Events: the outbox relay
 
-**Status: design, 14 December 2026. Task P1-07. Not built yet.**
+**Status: design, 14 December 2026. Task P1-07. Built in steps 2 to 4; each section says what was
+built where it differs or adds.**
 Reviewed by the system architect on 14 December 2026, and changed for what the review found. The
 owner decided the open points the same day ([Decisions of the owner](#decisions-of-the-owner)).
 Built in four steps ([Build order](#build-order)).
@@ -346,6 +347,37 @@ order. Each copy has its own Kafka producer. The copies do not need to know of e
 Each time two copies meet on one tenant, PostgreSQL logs the refused lock as an error, with the
 statement. A small table with one row for each tenant, taken with `skip locked`, would avoid that
 line in the log; it is not worth a table now.
+
+A copy that left a held record out of its read, while another copy did not, can work the same
+tenant at the same time as that copy, on other records: the `nowait` lock then keeps each record to
+one copy at a time, which is what the order needs.
+
+## The relay, as built (step 4)
+
+- **Where.** The module `events` (`sa.nitasi.core.events`), with nothing public yet. In
+  `events.relay`: `OutboxRelay`, the job, listed in `TenantJobs`; `InOrder`, the waves;
+  `KafkaEventLog` with `Topics`, the only code that names Kafka; `EventSettings`; and the health
+  indicator `eventRelay`.
+- **The turn** is [One tenant's turn](#one-tenants-turn), with the marking done after each wave.
+  `hasMore` gives a tenant whose full batch was all confirmed another turn at once. After a round
+  the relay pauses one second, none while a tenant still has more, or waits 1 second, then 2, up to a
+  minute while Kafka is unavailable.
+- **Kafka unavailable or refusing.** When sends go unanswered, `KafkaEventLog` asks the cluster for
+  its topics (Kafka's admin client, one more object of the same library). An event whose kind has
+  no topic comes back refused for its kind; an event not sent because one before it went unanswered
+  waits for the next turn. A refused kind is left out of every tenant's reads for a minute, and a
+  refused record out of its tenant's reads. Both are logged once, naming the event or the kind,
+  never a payload.
+- **What it keeps between turns,** for every tenant in one object: the kinds refused, and for each
+  tenant the records held, since when its oldest waiting event waits, and when its outbox was last
+  cleared. IDs, kinds and times only.
+- **Settings.** `NITASI_KAFKA_BOOTSTRAP` (no default) and `NITASI_KAFKA_SECURITY_PROTOCOL`
+  (`SSL` by default) in `application.yaml`; the local profile and `-Plocal` give `localhost:9092`
+  and `PLAINTEXT`. Kafka's client logs at `warn`, and its connection warnings, which repeat each
+  second while Kafka is down, only at `error`.
+- **Tests.** `InOrderTest` and `TopicsTest` without a database; `OutboxRelayIT` over a scratch cell
+  with a stand-in for Kafka (`StandInLog`); `OutboxRelayInTheApplicationIT` through the running core
+  and the local Kafka.
 
 ## Settings
 
