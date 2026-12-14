@@ -10,9 +10,10 @@ plugins {
 group = "sa.nitasi"
 version = "0.1.0-SNAPSHOT"
 
-// Tomcat 11.0.27, which Spring Boot 4.2.0 brings, has critical vulnerabilities. Remove this once
-// Spring Boot brings 11.0.29 or later.
-extra["tomcat.version"] = "11.0.29"
+// Tomcat 11.0.27, which Spring Boot 4.2.0 brings, has critical vulnerabilities, and 11.0.28 and
+// 11.0.29 have CVE-2026-133325, which 11.0.30 fixes (tomcat.apache.org/security-11.html). Remove
+// this once Spring Boot brings 11.0.30 or later.
+extra["tomcat.version"] = "11.0.30"
 
 // The PostgreSQL driver 42.7.14, which Spring Boot 4.2.0 brings, has the vulnerabilities that its
 // maintainers published with 42.7.15 on 23 November 2026 (github.com/pgjdbc/pgjdbc, security
