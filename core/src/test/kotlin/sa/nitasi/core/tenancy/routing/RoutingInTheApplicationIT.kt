@@ -87,7 +87,7 @@ internal class RoutingInTheApplicationIT(
     fun `a write by one clinic is not seen by the other, and a rolled back one by nobody`() {
         val run = "app-${System.nanoTime()}"
         val insert = "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload) " +
-            "values (?, 'synthetic', ?, 'synthetic.happened', '{}'::jsonb)"
+            "values (?, 'Synthetic', ?, 'synthetic.happened', '{}'::jsonb)"
         val count = "select count(*) from outbox_event where aggregate_id = ?"
 
         asTenant(cell.clinicA) { jdbc.update(insert, cell.clinicA.value, run) }

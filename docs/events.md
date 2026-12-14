@@ -326,6 +326,16 @@ out of the rounds meanwhile, so only its own tenants wait.
 The core's role is one role for every module, so any module's code could still mark an event of its
 own tenant that was not sent; only the relay does, and review is the defence (known limit 5).
 
+**As built (step 3).** Tenant migration V7 (`V7__outbox_relay_rights_and_guards.sql`) holds all of
+this: the index `outbox_event_unpublished` in place of V1's, the checks
+`outbox_event_kind_is_a_name` and `outbox_event_payload_at_most_512_kib`, the right to change
+`published_at` and to delete, and the trigger `outbox_event_keeps_what_was_sent`, whose function no
+role may call by itself. The trigger refuses with `restrict_violation`, for the owner role as for the
+core. `TablePatternIT` shows each right and each refusal as the core's own login, and that the
+relay's read uses the index under the policy; `EndToEndIsolationIT` tries marking and deleting
+another tenant's events from every address. Four tests that wrote events of a made-up kind in lower
+case now write `Synthetic`.
+
 ## Several copies of the core
 
 Every copy runs the relay. For each tenant, the `nowait` lock lets one copy publish at a time; the

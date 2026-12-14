@@ -421,7 +421,7 @@ internal class RoutingIT {
 
     private fun JdbcTemplate.addEvent(tenant: TenantId, aggregate: String): Int = update(
         "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload) " +
-            "values (?, 'synthetic', ?, 'synthetic.happened', '{}'::jsonb)",
+            "values (?, 'Synthetic', ?, 'synthetic.happened', '{}'::jsonb)",
         tenant.value, aggregate,
     )
 

@@ -241,7 +241,7 @@ internal class EndToEndIsolationIT(
 
     /** What [asker] might try against [other]. Every statement is run as the core's own login, with [asker] bound. */
     private fun probesAgainst(asker: SyntheticTenant, other: SyntheticTenant): List<Probe> {
-        val event = "aggregate_type, aggregate_id, event_type, payload) values ('${other.id}', 'synthetic', 'e2e', 'synthetic.happened', '{}'::jsonb)"
+        val event = "aggregate_type, aggregate_id, event_type, payload) values ('${other.id}', 'Synthetic', 'e2e', 'synthetic.happened', '{}'::jsonb)"
         val department = "insert into department (tenant_id, facility_id, code, name_ar, name_en, kind)"
         val crossing = "'${other.facility.value}', 'E2E-CROSS', 'س', 'Crossing', 'ward')"
         // The same two readings of every table that holds tenant data, whichever module made it.
@@ -259,6 +259,9 @@ internal class EndToEndIsolationIT(
             yields("changes the other's facility by its ID", "0", "update facility set name_en = 'Taken over' where id = '${other.facility.value}'"),
             yields("changes the other's facilities by tenant", "0", "update facility set name_en = 'Taken over' where tenant_id = '${other.id}'"),
             yields("changes the other's departments by tenant", "0", "update department set name_en = 'Taken over' where tenant_id = '${other.id}'"),
+            // V7 lets the core mark an event as published and delete it once marked (docs/events.md): its own tenant's only.
+            yields("marks the other's events as published", "0", "update outbox_event set published_at = now() where tenant_id = '${other.id}'"),
+            yields("deletes the other's events", "0", "delete from outbox_event where tenant_id = '${other.id}'"),
             refused(
                 "adds a facility for the other", "row-level security policy",
                 "insert into facility (tenant_id, code, name_ar, name_en, time_zone) values ('${other.id}', 'E2E-CROSS', 'س', 'Crossing', 'Asia/Riyadh')",
@@ -484,7 +487,7 @@ internal class EndToEndIsolationIT(
                 "insert into facility (tenant_id, code, name_ar, name_en, time_zone) values ('${tenant.id}', 'E2E-NOT-HELD', 'س', 'Not held', 'Asia/Riyadh')",
             "outbox_event_tenant_id_fkey" to
                 "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload) " +
-                "values ('${tenant.id}', 'synthetic', 'e2e-not-held', 'synthetic.happened', '{}'::jsonb)",
+                "values ('${tenant.id}', 'Synthetic', 'e2e-not-held', 'synthetic.happened', '{}'::jsonb)",
         ).forEach { (key, insert) ->
             val refused = sql(tenant, insert)
             assertThat(refused.status).describedAs("%s", refused).isEqualTo(409)
