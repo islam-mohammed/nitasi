@@ -171,7 +171,8 @@ class TablePatternIT {
         scratch.asCore { core ->
             val sameId = core.asTenant(clinicA) { it.addEvent(clinicA) }
 
-            core.asTenant(clinicB) { it.addEvent(clinicB, sameId) }
+            // Written as the owner role: the core gives no event an ID of its own (V7).
+            scratch.asOwner { owner -> owner.asTenant(clinicB) { it.addEvent(clinicB, sameId) } }
 
             core.asTenant(clinicA) { assertThat(it.countEvent(sameId)).isEqualTo(1) }
             core.asTenant(clinicB) { assertThat(it.countEvent(sameId)).isEqualTo(1) }
@@ -204,7 +205,9 @@ class TablePatternIT {
     }
 
     @Test
-    fun `the core can mark its own tenant's events as published and then delete them, never another's, and cannot change what an event says`() {
+    fun `the core can mark its own tenant's events as published and delete them later, never another's, and cannot change what an event says`() {
+        val ownLongPublished = scratch.asOwner { it.addPublishedEvent(clinicA, "2 hours") }
+        val othersLongPublished = scratch.asOwner { it.addPublishedEvent(clinicB, "2 hours") }
         scratch.asCore { core ->
             val own = core.asTenant(clinicA) { it.addEvent(clinicA) }
             val others = core.asTenant(clinicB) { it.addEvent(clinicB) }
@@ -212,8 +215,10 @@ class TablePatternIT {
             // V7: the relay marks the events that Kafka confirmed, and deletes them later (docs/events.md,
             // "Marking and clearing"). Another tenant's events are not there to touch.
             assertThat(core.asTenant(clinicA) { it.update("update outbox_event set published_at = now() where id in (?, ?)", own, others) }).isEqualTo(1)
-            assertThat(core.asTenant(clinicA) { it.update("delete from outbox_event where id = ?", others) }).isZero()
             assertThat(core.asTenant(clinicB) { it.queryForObject("select published_at is null from outbox_event where id = ?", Boolean::class.java, others)!! }).isTrue()
+            // The other's event published long ago, which the trigger would let go, is kept by the policy alone.
+            assertThat(core.asTenant(clinicA) { it.update("delete from outbox_event where id = ?", othersLongPublished) }).isZero()
+            assertThat(core.asTenant(clinicB) { it.countEvent(othersLongPublished) }).isEqualTo(1)
 
             // What an event says stays as the module wrote it.
             listOf(
@@ -223,7 +228,7 @@ class TablePatternIT {
                 refused("permission denied") { core.asTenant(clinicA) { it.update("update outbox_event set $change where id = ?", own) } }
             }
 
-            assertThat(core.asTenant(clinicA) { it.update("delete from outbox_event where id = ?", own) }).isEqualTo(1)
+            assertThat(core.asTenant(clinicA) { it.update("delete from outbox_event where id = ?", ownLongPublished) }).isEqualTo(1)
             assertThat(core.asTenant(clinicB) { it.countEvent(others) }).isEqualTo(1)
             // V4: the core reads Flyway's record, to check the version of its database (step 4 of
             // P1-01). It holds no customer data, and the core still cannot change it.
@@ -235,28 +240,62 @@ class TablePatternIT {
     }
 
     @Test
-    fun `no event can be deleted before it is published, and a mark once set never changes, whoever asks`() {
+    fun `no event can be lost by deleting it, by marking and deleting it at once, or by a mark of another time, and a mark never changes`() {
         scratch.asCore { core ->
             val waiting = core.asTenant(clinicA) { it.addEvent(clinicA) }
+            fun mark(to: String) = core.asTenant(clinicA) { it.update("update outbox_event set published_at = $to where id = ?", waiting) }
+            fun delete() = core.asTenant(clinicA) { it.update("delete from outbox_event where id = ?", waiting) }
 
             // V7's trigger (docs/events.md, "Marking and clearing"): an event cannot be lost by deleting it.
-            refused("An event that is not published cannot be deleted") { core.asTenant(clinicA) { it.update("delete from outbox_event where id = ?", waiting) } }
-            // Asked to delete every row, the database stops at the first one that waits, and deletes none.
-            refused("An event that is not published cannot be deleted") { core.asTenant(clinicA) { it.update("delete from outbox_event") } }
+            refused("An event that is not published cannot be deleted") { delete() }
+            // Asked to delete every row, the database stops at the first that it may not delete, and deletes none.
+            refused("be deleted") { core.asTenant(clinicA) { it.update("delete from outbox_event") } }
             assertThat(core.asTenant(clinicA) { it.countEvent(waiting) }).isEqualTo(1)
 
-            // Nor can an event that was sent be hidden by marking it again, or shown as waiting.
-            assertThat(core.asTenant(clinicA) { it.update("update outbox_event set published_at = now() where id = ?", waiting) }).isEqualTo(1)
-            listOf("null", "now() + interval '1 day'").forEach { mark ->
-                refused("An event marked as published keeps its mark") {
-                    core.asTenant(clinicA) { it.update("update outbox_event set published_at = $mark where id = ?", waiting) }
-                }
+            // A mark is the moment of marking, so no event can be made to look published long ago and be cleared unsent.
+            listOf("now() - interval '8 days'", "now() + interval '1 day'", "null").forEach { other ->
+                refused("marked as published at the moment it is marked") { mark(other) }
+            }
+            // Marked now, it waits an hour before it may be deleted, so marking and deleting in one go loses nothing.
+            assertThat(mark("now()")).isEqualTo(1)
+            refused("An event can be deleted an hour after it was published") { delete() }
+
+            // Nor can an event that was sent be shown as waiting, or as sent at another time.
+            listOf("null", "now() + interval '1 day'").forEach { other ->
+                refused("An event marked as published keeps its mark") { mark(other) }
             }
         }
-        // The guard is the table's, so it holds for the owner role too.
+        // The guard is the table's, so it holds for the owner role too, for deleting and marking alike.
         scratch.asOwner { owner ->
             val waiting = owner.asTenant(clinicB) { it.addEvent(clinicB) }
             refused("An event that is not published cannot be deleted") { owner.asTenant(clinicB) { it.update("delete from outbox_event where id = ?", waiting) } }
+            assertThat(owner.asTenant(clinicB) { it.update("update outbox_event set published_at = now() where id = ?", waiting) }).isEqualTo(1)
+            refused("An event marked as published keeps its mark") {
+                owner.asTenant(clinicB) { it.update("update outbox_event set published_at = null where id = ?", waiting) }
+            }
+        }
+    }
+
+    @Test
+    fun `the core writes what happened and nothing more - no mark, ID or time of its own - and no role may call the guard by itself`() {
+        scratch.asCore { core ->
+            listOf("published_at" to "now()", "id" to "uuidv7()", "occurred_at" to "now()").forEach { (column, value) ->
+                refused("permission denied") {
+                    core.asTenant(clinicA) {
+                        it.update(
+                            "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload, $column) " +
+                                "values (?, 'Synthetic', 'synthetic-1', 'synthetic.happened', '{}'::jsonb, $value)",
+                            clinicA,
+                        )
+                    }
+                }
+            }
+        }
+        scratch.asAdmin { admin ->
+            listOf("nitasi_core", scratch.login, "public").forEach { role ->
+                assertThat(admin.queryForObject("select has_function_privilege(?, 'outbox_event_keeps_what_was_sent()', 'execute')", Boolean::class.java, role))
+                    .describedAs("%s may call the trigger's function", role).isFalse()
+            }
         }
     }
 
@@ -523,6 +562,15 @@ class TablePatternIT {
                 UUID::class.java, tenant, id,
             )!!
         }
+    }
+
+    /** Adds a synthetic event marked as published [ago], such as "2 hours". As the owner role, which alone may write a mark. */
+    private fun JdbcTemplate.addPublishedEvent(tenant: UUID, ago: String): UUID = asTenant(tenant) {
+        it.queryForObject(
+            "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload, published_at) " +
+                "values (?, 'Synthetic', 'synthetic-1', 'synthetic.happened', '{}'::jsonb, now() - ?::interval) returning id",
+            UUID::class.java, tenant, ago,
+        )!!
     }
 
     private fun JdbcTemplate.addNote(tenant: UUID, body: String) =

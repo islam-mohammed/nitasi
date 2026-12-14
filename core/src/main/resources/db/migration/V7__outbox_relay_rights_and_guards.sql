@@ -22,9 +22,17 @@ alter table outbox_event
 -- Locking the events while they are sent (`for update`) needs the right to change one column.
 grant update (published_at), delete on outbox_event to nitasi_core;
 
--- No code of the core can lose an event by deleting it before it is published, or hide that an
--- event was sent by marking it again. The function runs as the one who changes the row, under
--- the policy, like any statement (never `security definer`), and names no tenant.
+-- A module writes what happened and nothing more: not a mark of its own, so no event can be written
+-- as sent already, and not an ID or a time, which the database gives each event as it is written,
+-- so the order of the IDs stays the order of writing. V3 granted every column; only these remain.
+revoke insert on outbox_event from nitasi_core;
+grant insert (tenant_id, aggregate_type, aggregate_id, event_type, payload) on outbox_event to nitasi_core;
+
+-- No code of the core can lose an event by deleting it before it is published, by marking and
+-- deleting it in one go, or by marking it with a time long past, which the relay would clear at
+-- once; and none can hide that an event was sent by marking it again. The function runs as the one
+-- who changes the row, under the policy, like any statement (never `security definer`), and names
+-- no tenant. The hour is the least the relay keeps a published event (EventSettings).
 create function outbox_event_keeps_what_was_sent() returns trigger
     language plpgsql
 as $$
@@ -34,10 +42,18 @@ begin
             raise exception 'An event that is not published cannot be deleted (docs/events.md, "Marking and clearing")'
                 using errcode = 'restrict_violation';
         end if;
+        if old.published_at > now() - interval '1 hour' then
+            raise exception 'An event can be deleted an hour after it was published, not before (docs/events.md, "Marking and clearing")'
+                using errcode = 'restrict_violation';
+        end if;
         return old;
     end if;
     if old.published_at is not null and new.published_at is distinct from old.published_at then
         raise exception 'An event marked as published keeps its mark (docs/events.md, "Marking and clearing")'
+            using errcode = 'restrict_violation';
+    end if;
+    if old.published_at is null and new.published_at is distinct from now() then
+        raise exception 'An event is marked as published at the moment it is marked, now(), and at no other time (docs/events.md, "Marking and clearing")'
             using errcode = 'restrict_violation';
     end if;
     return new;
