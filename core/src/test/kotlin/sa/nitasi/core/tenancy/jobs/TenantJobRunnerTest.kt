@@ -1,9 +1,14 @@
 package sa.nitasi.core.tenancy.jobs
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.slf4j.LoggerFactory
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.AbstractPlatformTransactionManager
 import org.springframework.transaction.support.DefaultTransactionStatus
@@ -298,7 +303,7 @@ class TenantJobRunnerTest {
     }
 
     @Test
-    fun `nothing a job throws ends its rounds, an error included`() {
+    fun `nothing a job throws ends its rounds, an error included, and the runner says each`() {
         val thrown = AtomicInteger()
         val job = object : TenantJob<Unit> {
             override val name = "a test"
@@ -313,14 +318,21 @@ class TenantJobRunnerTest {
                 return Duration.ofMillis(20)
             }
         }
+        val logger = LoggerFactory.getLogger(TenantJobRunner::class.java) as Logger
+        val logged = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(logged)
         val runner = runner(listOf(job))
         try {
             runner.start()
             assertThat(eventually { job.rounds.get() >= 6 }).describedAs("rounds after two errors").isTrue()
         } finally {
             runner.close()
+            logger.detachAppender(logged)
         }
         assertThat(thrown.get()).isEqualTo(2)
+        // The runner says each error itself, and the schedule goes on; neither is left to a thread's end and the console.
+        assertThat(logged.list.filter { it.level == Level.ERROR && it.formattedMessage.startsWith("A round of the job") }.map { it.throwableProxy?.className })
+            .containsExactlyInAnyOrder(NotImplementedError::class.java.name, OutOfMemoryError::class.java.name)
     }
 
     @Test
