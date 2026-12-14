@@ -14,7 +14,6 @@ import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /** What one tenant's turn did. */
 internal sealed interface Turn {
@@ -22,13 +21,11 @@ internal sealed interface Turn {
     /** Nothing was waiting, apart from what is held back. */
     data object NothingWaiting : Turn
 
-    /** Kafka was found unavailable earlier in this round, so this turn sent nothing. */
-    class KafkaUnavailable(val why: String) : Turn
-
     /** Events were read and sent; [confirmed] of them were marked as published. */
     class Sent(
         val read: Int,
         val confirmed: Int,
+        /** Why Kafka was unavailable, if it was: the turn then ends its database's round. */
         val unavailable: String?,
         /** The batch was full and every event of it was confirmed: the tenant has more waiting. */
         val more: Boolean,
@@ -54,14 +51,17 @@ internal class RelayStatus(
  * at least once and in order for each record.
  *
  * It is a job ([TenantJob]), listed in `TenantJobs`, and never binds a tenant: the runner of
- * scheduled jobs calls [forTenant] once for each active tenant, in a transaction of its own with
- * that tenant bound. In each turn the relay locks the tenant's oldest unpublished events, sends them
- * in waves ([InOrder]), marks each wave's confirmed events as published before the next wave, and
- * the runner commits. So Kafka is never asked to hold an event the database has not committed, and
- * the database never marks an event that Kafka has not confirmed.
+ * scheduled jobs calls [forTenant] for each active tenant, in rounds for each database, in a
+ * transaction of its own with that tenant bound. In each turn the relay locks the tenant's oldest
+ * unpublished events, sends them in waves ([InOrder]), marks each wave's confirmed events as
+ * published before the next wave, and the runner commits. So Kafka is never asked to hold an event
+ * the database has not committed, and the database never marks an event that Kafka has not
+ * confirmed. A turn that finds Kafka unavailable ends its database's round ([endsRound]); that
+ * database then pauses twice as long as before, up to a minute.
  *
- * One object serves every tenant. What it keeps between turns is keyed by tenant, or is about a kind
- * of record and the same for every tenant, and holds IDs and times only, never an event's content.
+ * One object serves every tenant, and the rounds of different databases call it at once. What it
+ * keeps between turns is keyed by tenant, or is about a kind of record and the same for every
+ * tenant, and holds IDs and times only, never an event's content.
  */
 internal class OutboxRelay(
     private val jdbc: JdbcClient,
@@ -76,9 +76,6 @@ internal class OutboxRelay(
 
     /** What is held back for a while after Kafka refused it: until when, why, and since when its event waits. */
     private class Held(val until: Instant, val why: String, val since: Instant)
-
-    /** Set once a round has found Kafka unavailable: the other turns of that round then send nothing. */
-    private val kafkaDownThisRound = AtomicReference<String?>()
 
     /** Kinds of record that Kafka refused, the same for every tenant. */
     private val kindsRefused = ConcurrentHashMap<String, Held>()
@@ -102,9 +99,6 @@ internal class OutboxRelay(
     @Volatile
     private var lastRoundAt: Instant? = null
 
-    @Volatile
-    private var backoff: Duration = Duration.ZERO
-
     val status: RelayStatus
         get() {
             val held = recordsHeld.values.flatMap { it.values }
@@ -115,7 +109,6 @@ internal class OutboxRelay(
     // ---- One tenant's turn ----
 
     override fun beforeRound() {
-        kafkaDownThisRound.set(null)
         val now = clock.instant()
         kindsRefused.values.removeIf { it.until <= now }
         recordsHeld.values.forEach { records -> records.values.removeIf { it.until <= now } }
@@ -128,7 +121,6 @@ internal class OutboxRelay(
      */
     override fun forTenant(): Turn {
         val tenant = CurrentTenant.get()
-        kafkaDownThisRound.get()?.let { return Turn.KafkaUnavailable(it) }
         limitThisTransaction()
         val now = clock.instant()
         val kinds = kindsRefused.filterValues { it.until > now }.keys
@@ -144,7 +136,6 @@ internal class OutboxRelay(
             stillTime = { System.nanoTime() - started < WAVES_FOR.toNanos() },
             marked = { ids -> markPublished(tenant, ids) },
         ) { wave -> log.send(tenant, wave) }
-        waves.unavailable?.let { kafkaDownThisRound.compareAndSet(null, it) }
         hold(tenant, waves.refused, now)
         val confirmed = waves.confirmed.toHashSet()
         return Turn.Sent(
@@ -157,6 +148,9 @@ internal class OutboxRelay(
     }
 
     override fun hasMore(result: Turn) = result is Turn.Sent && result.more
+
+    /** Kafka is unavailable: the rest of this database's tenants would wait for it as long, so they wait for the next round. */
+    override fun endsRound(result: Turn) = result is Turn.Sent && result.unavailable != null
 
     /**
      * Limits for this transaction only: they end with it, leave nothing on the connection, and bind the
@@ -280,7 +274,12 @@ internal class OutboxRelay(
 
     // ---- After each round ----
 
-    override fun afterRound(turns: List<TenantTurn<Turn>>): Duration {
+    /**
+     * After one database's round: logs what needs saying, and returns that database's pause. While
+     * Kafka is unavailable the pause doubles from the last one, at least a second and at most a
+     * minute; while a tenant has more waiting there is none; otherwise it is the setting.
+     */
+    override fun afterRound(turns: List<TenantTurn<Turn>>, lastPause: Duration): Duration {
         var sent = 0
         var more = false
         var unavailable: String? = null
@@ -295,31 +294,27 @@ internal class OutboxRelay(
                             if (done.unavailable != null) unavailable = done.unavailable
                             if (done.oldestLeft != null) waitingSince[turn.tenant] = done.oldestLeft else waitingSince.remove(turn.tenant)
                         }
-                        is Turn.KafkaUnavailable -> unavailable = unavailable ?: done.why
                         Turn.NothingWaiting -> waitingSince.remove(turn.tenant)
                     }
                 }
                 // Another copy of the core holds this tenant's events: expected, and not a fault.
                 is TenantTurn.Failed -> if (!heldByAnotherCopy(turn.failure)) logFailure(turn.tenant, turn.failure)
-                // The routing logs a database that it does not serve; a busy database is left for later.
+                // The routing logs a database that it does not serve; a turn left by a round that Kafka ended waits for the next.
                 is TenantTurn.NotServed, is TenantTurn.Skipped -> Unit
             }
         }
-        unavailable = unavailable ?: kafkaDownThisRound.get()
         published.addAndGet(sent.toLong())
         noteKafka(unavailable, sent)
         lastRoundAt = clock.instant()
-        backoff = when {
-            unavailable != null -> if (backoff.isZero) Duration.ofSeconds(1) else minOf(backoff.multipliedBy(2), LONGEST_BACKOFF)
-            else -> Duration.ZERO
-        }
         return when {
-            unavailable != null -> backoff
+            unavailable != null -> minOf(maxOf(lastPause.multipliedBy(2), Duration.ofSeconds(1)), LONGEST_BACKOFF)
             more -> Duration.ZERO
             else -> settings.relayEvery
         }
     }
 
+    /** Says once that Kafka is unavailable, and once that it is back. The rounds of several databases call it at once. */
+    @Synchronized
     private fun noteKafka(unavailable: String?, sent: Int) {
         val since = kafkaUnavailableSince
         if (unavailable != null) {
@@ -339,7 +334,7 @@ internal class OutboxRelay(
         }
     }
 
-    private fun logFailure(tenant: TenantId, failure: Exception) {
+    private fun logFailure(tenant: TenantId, failure: Throwable) {
         val message = "${failure.javaClass.simpleName}: ${failure.message?.lineSequence()?.firstOrNull().orEmpty()}"
         if (failuresLogged.put(tenant, message) != message) {
             logger.error("The outbox relay's turn for tenant {} failed and was rolled back; it is tried again each round", tenant, failure)

@@ -88,11 +88,10 @@ internal class OutboxRelayIT {
     private fun relay(log: EventLog, batch: Int = 100, clock: Clock = Clock.systemUTC(), keep: Duration = Duration.ofDays(7)) =
         OutboxRelay(jdbc, log, settings(batch, keep), clock)
 
-    /** One round of [job], as the runner's own thread runs it. Returns the turns that are done. */
+    /** One round of [job] for each database, as each database's schedule runs it. Returns the turns that are done. */
     private fun round(job: TenantJob<Turn>, by: TenantJobRunner = runner): List<TenantTurn.Done<Turn>> {
         job.beforeRound()
-        val turns = by.round(job, wait)
-        job.afterRound(turns)
+        val turns = by.roundOfEachDatabase(job).values.onEach { job.afterRound(it, Duration.ofSeconds(1)) }.flatten()
         return turns.filterIsInstance<TenantTurn.Done<Turn>>()
     }
 
@@ -101,12 +100,11 @@ internal class OutboxRelayIT {
         repeat(50) { if (round(job, by).none { (it.value as? Turn.Sent)?.confirmed?.let { n -> n > 0 } == true }) return }
     }
 
-    /** Writes one event of [record] as [tenant], in a transaction of its own, and returns its ID. */
-    private fun write(tenant: TenantId, record: String, kind: String = "Synthetic", occurredAt: String? = null): UUID = routing.asTenant(tenant) {
+    /** Writes one event of [record] as [tenant], in a transaction of its own, as a module does, and returns its ID. */
+    private fun write(tenant: TenantId, record: String, kind: String = "Synthetic"): UUID = routing.asTenant(tenant) {
         it.queryForObject(
-            "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload, occurred_at) " +
-                "values (?, ?, ?, 'Happened', '{}'::jsonb, coalesce(?::timestamptz, now())) returning id",
-            UUID::class.java, tenant.value, kind, record, occurredAt,
+            "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload) values (?, ?, ?, 'Happened', '{}'::jsonb) returning id",
+            UUID::class.java, tenant.value, kind, record,
         )!!
     }
 
@@ -166,8 +164,17 @@ internal class OutboxRelayIT {
         val log = StandInLog()
         val r = unique()
         val first = write(clinicB, r)
-        // Written later, by a transaction that started earlier, as one that waited for a lock would.
-        val second = write(clinicB, r, occurredAt = Instant.now().minus(Duration.ofHours(1)).toString())
+        // Written later, by a transaction that started earlier, as one that waited for a lock would. As
+        // the owner role: the core writes no time of its own (V7).
+        val second = cell.shared.asOwner { owner ->
+            owner.asTenant(clinicB.value) {
+                it.queryForObject(
+                    "insert into outbox_event (tenant_id, aggregate_type, aggregate_id, event_type, payload, occurred_at) " +
+                        "values (?, 'Synthetic', ?, 'Happened', '{}'::jsonb, now() - interval '1 hour') returning id",
+                    UUID::class.java, clinicB.value, r,
+                )!!
+            }
+        }
 
         round(relay(log))
 
@@ -241,25 +248,32 @@ internal class OutboxRelayIT {
         val relay = relay(log)
         val written = listOf(clinicA, clinicB, hospital).associateWith { write(it, unique()) }
         log.unavailable = "a synthetic outage"
-        fun roundAndPause(): Duration {
+        val clinics = listOf(clinicA, clinicB)
+        /** One round of the clinics' shared database, as its schedule runs it after [lastPause]; returns its turns and its next pause. */
+        fun roundOfTheClinics(lastPause: Duration): Pair<List<TenantTurn<Turn>>, Duration> {
             relay.beforeRound()
-            return relay.afterRound(runner.round(relay, wait))
+            val turns = runner.roundOf(relay, clinics)
+            return turns to relay.afterRound(turns, lastPause)
         }
 
-        val pause = roundAndPause()
-        // The two clinics share a database: once the first found Kafka unavailable, the second sent nothing.
-        // (The hospital's turn, side by side, may have found it first; then neither clinic sent.)
-        assertThat(log.wavesOf(clinicA).size + log.wavesOf(clinicB).size).describedAs("waves of the clinics in one round").isLessThanOrEqualTo(1)
-        val pauseAgain = roundAndPause()
+        val (turns, pause) = roundOfTheClinics(Duration.ofSeconds(1))
+        // The first clinic found Kafka unavailable and ended the round: the second sent nothing.
+        assertThat(log.wavesOf(clinicA).size + log.wavesOf(clinicB).size).describedAs("waves of the clinics in one round").isEqualTo(1)
+        assertThat(turns.filterIsInstance<TenantTurn.Skipped>()).hasSize(1)
+        val (_, pauseAgain) = roundOfTheClinics(pause)
+        round(relay)
 
         assertThat(log.held).isEmpty()
         assertThat(publishedOf(written.values)).isEmpty()
-        assertThat(pause).isEqualTo(Duration.ofSeconds(1))
-        assertThat(pauseAgain).isEqualTo(Duration.ofSeconds(2))
+        // The pause doubles from the last one, up to a minute.
+        assertThat(pause).isEqualTo(Duration.ofSeconds(2))
+        assertThat(pauseAgain).isEqualTo(Duration.ofSeconds(4))
+        assertThat(relay.afterRound(turns, Duration.ofSeconds(50))).isEqualTo(Duration.ofMinutes(1))
         assertThat(relay.status.kafkaUnavailableSince).isNotNull()
 
         log.unavailable = null
-        val pauseAfter = roundAndPause()
+        val (_, pauseAfter) = roundOfTheClinics(pauseAgain)
+        round(relay)
 
         written.forEach { (tenant, id) -> assertThat(log.idsOf(tenant)).contains(id) }
         assertThat(publishedOf(written.values)).hasSize(3)

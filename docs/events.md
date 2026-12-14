@@ -386,9 +386,10 @@ one copy at a time, which is what the order needs.
   `KafkaEventLog` with `Topics`, the only code that names Kafka; `EventSettings`; and the health
   indicator `eventRelay`.
 - **The turn** is [One tenant's turn](#one-tenants-turn), with the marking done after each wave.
-  `hasMore` gives a tenant whose full batch was all confirmed another turn at once. After a round
-  the relay pauses one second, none while a tenant still has more, or waits 1 second, then 2, up to a
-  minute while Kafka is unavailable.
+  `hasMore` gives a tenant whose full batch was all confirmed another turn at once, and `endsRound`
+  ends a database's round when a turn finds Kafka unavailable. After a database's round the relay
+  pauses that database one second, none while a tenant still has more, or twice the last pause, from
+  a second up to a minute, while Kafka is unavailable.
 - **Kafka unavailable or refusing.** When sends go unanswered, `KafkaEventLog` asks the cluster for
   its topics (Kafka's admin client, one more object of the same library). An event whose kind has
   no topic comes back refused for its kind; an event not sent because one before it went unanswered
