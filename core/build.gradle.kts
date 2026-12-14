@@ -1,5 +1,3 @@
-import java.lang.management.ManagementFactory // TEMPORARY, P1-35
-import java.lang.management.MemoryType // TEMPORARY, P1-35
 plugins {
     kotlin("jvm") version "2.4.21"
     kotlin("plugin.spring") version "2.4.21"
@@ -202,26 +200,5 @@ tasks.register<Test>("integrationTest") {
 tasks.processResources {
     from("../web/src/styles.css") {
         into("sign-in")
-    }
-}
-
-// TEMPORARY, P1-35 measurement, removed in the next commit.
-tasks.named("compileKotlin") {
-    doLast {
-        val mb = 1024 * 1024
-        val pools = ManagementFactory.getMemoryPoolMXBeans()
-        for (pool in pools) {
-            val heap = pool.type == MemoryType.HEAP
-            if (heap || pool.name == "Metaspace") {
-                println(
-                    "P1-35 pool=${pool.name} heap=$heap peakUsedMiB=${pool.peakUsage.used / mb}" +
-                        " afterLastCollectionMiB=${pool.collectionUsage?.used?.div(mb)}",
-                )
-            }
-        }
-        println("P1-35 maxMemoryMiB=${Runtime.getRuntime().maxMemory() / mb}")
-        for (gc in ManagementFactory.getGarbageCollectorMXBeans()) {
-            println("P1-35 collector=${gc.name} count=${gc.collectionCount} totalMs=${gc.collectionTime}")
-        }
     }
 }
