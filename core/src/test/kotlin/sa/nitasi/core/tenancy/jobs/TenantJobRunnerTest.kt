@@ -46,38 +46,49 @@ class TenantJobRunnerTest {
     private val databaseOf = mapOf(clinicA to shared, clinicB to shared, clinicC to shared, hospital to dedicated, suspended to shared)
     private val active = listOf(clinicA, clinicB, clinicC, hospital)
 
-    private val snapshot = CatalogueSnapshot(
+    private fun snapshotOf(tenants: Map<TenantId, UUID>) = CatalogueSnapshot(
         databases = emptyMap(),
-        tenants = databaseOf.mapValues { (tenant, database) -> ListedTenant(tenant, if (tenant == suspended) "suspended" else "active", database) },
+        tenants = tenants.mapValues { (tenant, database) -> ListedTenant(tenant, if (tenant == suspended) "suspended" else "active", database) },
         readAt = Instant.now(),
     )
 
-    private val wait = Duration.ofSeconds(20)
+    @Volatile
+    private var snapshot: CatalogueSnapshot? = snapshotOf(databaseOf)
 
     private fun runner(jobs: List<TenantJob<*>> = emptyList(), stopWait: Duration = Duration.ofSeconds(5)) =
-        TenantJobRunner({ snapshot }, TransactionTemplate(NoTransactions()), jobs, stopWait, afterAFailedRound = Duration.ofMillis(10))
+        TenantJobRunner({ snapshot }, TransactionTemplate(NoTransactions()), jobs, stopWait, afterAFailedRound = Duration.ofMillis(10), lookEvery = Duration.ofMillis(50))
 
     /** A job whose turn runs [work], and whose rounds come [every] apart. */
     private class Job<T>(
         private val every: Duration = Duration.ofSeconds(1),
         private val more: (T) -> Boolean = { false },
+        private val ends: (T) -> Boolean = { false },
         private val work: () -> T,
     ) : TenantJob<T> {
         override val name = "a test"
         val rounds = AtomicInteger()
+        val turns = CopyOnWriteArrayList<TenantTurn<T>>()
         override fun forTenant(): T = work()
         override fun hasMore(result: T) = more(result)
-        override fun afterRound(turns: List<TenantTurn<T>>): Duration {
+        override fun endsRound(result: T) = ends(result)
+        override fun afterRound(turns: List<TenantTurn<T>>, lastPause: Duration): Duration {
+            this.turns += turns
             rounds.incrementAndGet()
             return every
         }
     }
 
+    private fun <T> TenantJobRunner.oneRound(job: TenantJob<T>): List<TenantTurn<T>> = roundOfEachDatabase(job).values.flatten()
+
+    private fun eventually(condition: () -> Boolean): Boolean = (1..200).any { if (condition()) true else { Thread.sleep(50); false } }
+
+    // ---- One round ----
+
     @Test
     fun `each active tenant's work runs once, with that tenant bound, and the caller is left with none`() {
         val job = Job { CurrentTenant.get() }
 
-        val turns = runner().round(job, wait)
+        val turns = runner().oneRound(job)
 
         assertThat(turns.map { it.tenant }).containsExactlyInAnyOrderElementsOf(active)
         turns.forEach { assertThat((it as TenantTurn.Done<TenantId>).value).isEqualTo(it.tenant) }
@@ -91,19 +102,22 @@ class TenantJobRunnerTest {
         val runner = runner()
 
         listOf(clinicA, hospital).forEach { bound ->
-            assertThatThrownBy { TenantBinder.bind(bound) { runner.round(job, wait) } }.isInstanceOf(TenantAlreadyBound::class.java)
+            assertThatThrownBy { TenantBinder.bind(bound) { runner.roundOfEachDatabase(job) } }.isInstanceOf(TenantAlreadyBound::class.java)
+            assertThatThrownBy { TenantBinder.bind(bound) { runner.roundOf(job, active) } }.isInstanceOf(TenantAlreadyBound::class.java)
         }
         assertThat(ran).isEmpty()
     }
 
     @Test
-    fun `a failure stays with its tenant`() {
-        val job = Job { if (CurrentTenant.get() == clinicB) throw IllegalStateException("a synthetic failure") else CurrentTenant.get() }
+    fun `a failure stays with its tenant, an error as much as an exception`() {
+        listOf<Throwable>(IllegalStateException("a synthetic failure"), NotImplementedError("a synthetic error")).forEach { thrown ->
+            val job = Job { if (CurrentTenant.get() == clinicB) throw thrown else CurrentTenant.get() }
 
-        val turns = runner().round(job, wait).associateBy { it.tenant }
+            val turns = runner().oneRound(job).associateBy { it.tenant }
 
-        assertThat((turns.getValue(clinicB) as TenantTurn.Failed).failure).hasMessage("a synthetic failure")
-        (active - clinicB).forEach { assertThat(turns.getValue(it)).isInstanceOf(TenantTurn.Done::class.java) }
+            assertThat((turns.getValue(clinicB) as TenantTurn.Failed).failure).describedAs("%s", thrown).isSameAs(thrown)
+            (active - clinicB).forEach { assertThat(turns.getValue(it)).describedAs("%s after %s", it, thrown).isInstanceOf(TenantTurn.Done::class.java) }
+        }
     }
 
     @Test
@@ -116,7 +130,7 @@ class TenantJobRunnerTest {
             tenant
         }
 
-        val turns = runner().round(job, wait).associateBy { it.tenant }
+        val turns = runner().oneRound(job).associateBy { it.tenant }
 
         // Only the first clinic tried waited for the database; the others were left at once.
         assertThat(tried.filter { databaseOf[it] == shared }).hasSize(1)
@@ -131,10 +145,22 @@ class TenantJobRunnerTest {
             CurrentTenant.get()
         }
 
-        val turns = runner().round(job, wait).associateBy { it.tenant }
+        val turns = runner().oneRound(job).associateBy { it.tenant }
 
         assertThat((turns.getValue(clinicB) as TenantTurn.NotServed).reason).isEqualTo(Reason.TENANT_NOT_ACTIVE)
         listOf(clinicA, clinicC, hospital).forEach { assertThat(turns.getValue(it)).isInstanceOf(TenantTurn.Done::class.java) }
+    }
+
+    @Test
+    fun `a turn that the job says ends the round leaves the rest of that database's tenants for its next round, and no other database's`() {
+        val job = Job(ends = { tenant: TenantId -> databaseOf[tenant] == shared }) { CurrentTenant.get() }
+
+        val rounds = runner().roundOfEachDatabase(job)
+
+        val ofTheClinics = rounds.getValue(shared)
+        assertThat(ofTheClinics.filterIsInstance<TenantTurn.Done<TenantId>>()).hasSize(1)
+        assertThat(ofTheClinics.filterIsInstance<TenantTurn.Skipped>()).hasSize(2)
+        assertThat(rounds.getValue(dedicated).single()).isInstanceOf(TenantTurn.Done::class.java)
     }
 
     @Test
@@ -155,7 +181,7 @@ class TenantJobRunnerTest {
             atWork.getValue(database).decrementAndGet()
         }
 
-        assertThat(runner().round(job, wait)).hasSize(4).allSatisfy { assertThat(it).isInstanceOf(TenantTurn.Done::class.java) }
+        assertThat(runner().oneRound(job)).hasSize(4).allSatisfy { assertThat(it).isInstanceOf(TenantTurn.Done::class.java) }
 
         assertThat(most[shared]).isEqualTo(1)
         assertThat(firstTurns).describedAs("the two databases were worked side by side").containsOnly(
@@ -164,31 +190,18 @@ class TenantJobRunnerTest {
     }
 
     @Test
-    fun `a database still at work is left out of the next round, which does not wait for it`() {
-        val held = CountDownLatch(1)
-        val arrived = CountDownLatch(1)
+    fun `nothing a turn leaves in a thread-local reaches the next tenant's turn`() {
+        val left = ThreadLocal<TenantId?>()
         val job = Job {
-            if (CurrentTenant.get() == hospital) {
-                arrived.countDown()
-                held.await(30, TimeUnit.SECONDS)
-            }
-            CurrentTenant.get()
+            val found = left.get()
+            left.set(CurrentTenant.get())
+            found
         }
-        val runner = runner()
 
-        val first = runner.round(job, Duration.ofMillis(300))
-        assertThat(arrived.await(5, TimeUnit.SECONDS)).isTrue()
-        assertThat(first.map { it.tenant }).containsExactlyInAnyOrder(clinicA, clinicB, clinicC)
+        val turns = runner().oneRound(job)
 
-        val began = System.nanoTime()
-        val second = runner.round(job, wait)
-        assertThat(Duration.ofNanos(System.nanoTime() - began)).isLessThan(Duration.ofSeconds(5))
-        assertThat(second.filterIsInstance<TenantTurn.Skipped>().map { it.tenant }).containsExactly(hospital)
-        assertThat(second.filterIsInstance<TenantTurn.Done<TenantId>>().map { it.tenant }).containsExactlyInAnyOrder(clinicA, clinicB, clinicC)
-
-        held.countDown()
-        val again = (1..50).any { Thread.sleep(100); runner.round(job, wait).any { it is TenantTurn.Done && it.tenant == hospital } }
-        assertThat(again).describedAs("the database is worked again once its turn has ended").isTrue()
+        assertThat(turns).hasSize(4)
+        turns.forEach { assertThat((it as TenantTurn.Done<TenantId?>).value).describedAs("what %s's turn found", it.tenant).isNull() }
     }
 
     @Test
@@ -198,7 +211,7 @@ class TenantJobRunnerTest {
             if (CurrentTenant.get() == clinicA) turnsOfA.incrementAndGet() else 0
         }
 
-        val turns = runner().round(job, wait)
+        val turns = runner().oneRound(job)
 
         assertThat(turns.filter { it.tenant == clinicA }).hasSize(4)
         assertThat(turns.filter { it.tenant != clinicA }).hasSize(3)
@@ -211,7 +224,7 @@ class TenantJobRunnerTest {
             CurrentTenant.get()
         }
 
-        val turns = runner().round(job, wait)
+        val turns = runner().oneRound(job)
 
         val ofA = turns.count { it.tenant == clinicA }
         assertThat(ofA).isBetween(2, (TenantJobRunner.SLICE.toMillis() / 20 + 2).toInt())
@@ -219,43 +232,131 @@ class TenantJobRunnerTest {
     }
 
     @Test
-    fun `the rounds run by themselves once started, and stop when the runner is closed`() {
-        val job = Job(every = Duration.ofMillis(10)) { CurrentTenant.get() }
+    fun `a job that cannot answer after a turn is taken to say no, and the round goes on`() {
+        val job = Job(more = { _: TenantId -> throw NotImplementedError("a synthetic error") }, ends = { _: TenantId -> throw IllegalStateException("another") }) {
+            CurrentTenant.get()
+        }
+
+        val turns = runner().oneRound(job)
+
+        assertThat(turns.map { it.tenant }).containsExactlyInAnyOrderElementsOf(active)
+    }
+
+    // ---- The schedules ----
+
+    @Test
+    fun `each database has a schedule of its own - a slow database delays only its own rounds`() {
+        val held = CountDownLatch(1)
+        val turnsOf = ConcurrentHashMap<TenantId, AtomicInteger>()
+        val job = Job(every = Duration.ofMillis(20)) {
+            val tenant = CurrentTenant.get()
+            turnsOf.computeIfAbsent(tenant) { AtomicInteger() }.incrementAndGet()
+            if (databaseOf[tenant] == shared) held.await(30, TimeUnit.SECONDS)
+            tenant
+        }
         val runner = runner(listOf(job))
+        try {
+            runner.start()
+            assertThat(eventually { turnsOf.keys.any { databaseOf[it] == shared } && (turnsOf[hospital]?.get() ?: 0) >= 1 }).isTrue()
+            val hospitalBefore = turnsOf.getValue(hospital).get()
 
-        runner.start()
-        val ran = (1..100).any { Thread.sleep(50); job.rounds.get() >= 3 }
-        runner.close()
-        val after = job.rounds.get()
-        Thread.sleep(300)
+            Thread.sleep(1_000)
 
-        assertThat(ran).isTrue()
-        assertThat(job.rounds.get()).isEqualTo(after)
+            // The clinics' database is held in one turn; the hospital's database has gone on with its rounds.
+            assertThat(turnsOf.getValue(hospital).get() - hospitalBefore).describedAs("rounds of the hospital's database while the clinics' was held").isGreaterThanOrEqualTo(5)
+            assertThat(turnsOf.filterKeys { databaseOf[it] == shared }.values.sumOf { it.get() }).isEqualTo(1)
+        } finally {
+            held.countDown()
+            runner.close()
+        }
     }
 
     @Test
-    fun `a round that fails does not end the rounds`() {
-        val failures = AtomicInteger()
+    fun `the hooks of a round run with no tenant bound`() {
+        val bound = CopyOnWriteArrayList<String>()
         val job = object : TenantJob<Unit> {
             override val name = "a test"
             val rounds = AtomicInteger()
+            override fun beforeRound() { if (CurrentTenant.isBound) bound += "beforeRound" }
             override fun forTenant() {}
-            override fun afterRound(turns: List<TenantTurn<Unit>>): Duration {
-                if (rounds.incrementAndGet() == 1) {
-                    failures.incrementAndGet()
-                    throw IllegalStateException("a synthetic failure")
-                }
-                return Duration.ofMillis(10)
+            override fun hasMore(result: Unit): Boolean { if (CurrentTenant.isBound) bound += "hasMore"; return false }
+            override fun endsRound(result: Unit): Boolean { if (CurrentTenant.isBound) bound += "endsRound"; return false }
+            override fun afterRound(turns: List<TenantTurn<Unit>>, lastPause: Duration): Duration {
+                if (CurrentTenant.isBound) bound += "afterRound"
+                rounds.incrementAndGet()
+                return Duration.ofMillis(20)
             }
         }
         val runner = runner(listOf(job))
+        try {
+            runner.start()
+            assertThat(eventually { job.rounds.get() >= 4 }).isTrue()
+        } finally {
+            runner.close()
+        }
+        assertThat(bound).isEmpty()
+    }
 
-        runner.start()
-        val again = (1..100).any { Thread.sleep(50); job.rounds.get() >= 3 }
-        runner.close()
+    @Test
+    fun `nothing a job throws ends its rounds, an error included`() {
+        val thrown = AtomicInteger()
+        val job = object : TenantJob<Unit> {
+            override val name = "a test"
+            val rounds = AtomicInteger()
+            override fun beforeRound() {
+                // The first round to begin after the error below throws one of its own.
+                if (thrown.compareAndSet(1, 2)) throw OutOfMemoryError("a synthetic error before a round")
+            }
+            override fun forTenant() {}
+            override fun afterRound(turns: List<TenantTurn<Unit>>, lastPause: Duration): Duration {
+                if (rounds.incrementAndGet() == 1 && thrown.compareAndSet(0, 1)) throw NotImplementedError("a synthetic error after a round")
+                return Duration.ofMillis(20)
+            }
+        }
+        val runner = runner(listOf(job))
+        try {
+            runner.start()
+            assertThat(eventually { job.rounds.get() >= 6 }).describedAs("rounds after two errors").isTrue()
+        } finally {
+            runner.close()
+        }
+        assertThat(thrown.get()).isEqualTo(2)
+    }
 
-        assertThat(failures.get()).isEqualTo(1)
-        assertThat(again).isTrue()
+    @Test
+    fun `a pause is never shorter than the shortest, whatever the job asks for`() {
+        val job = Job(every = Duration.ZERO) { CurrentTenant.get() }
+        val runner = runner(listOf(job))
+        try {
+            runner.start()
+            assertThat(eventually { job.rounds.get() >= 2 }).isTrue()
+            val before = job.rounds.get()
+            Thread.sleep(600)
+            // Two databases, each at most one round each 20 ms: some 60 at most, not thousands.
+            assertThat(job.rounds.get() - before).isLessThanOrEqualTo(80)
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    fun `a database that gets an active tenant gets a schedule`() {
+        snapshot = snapshotOf(mapOf(hospital to dedicated))
+        val ran = ConcurrentHashMap.newKeySet<TenantId>()
+        val job = Job(every = Duration.ofMillis(20)) { ran += CurrentTenant.get() }
+        val runner = runner(listOf(job))
+        try {
+            runner.start()
+            assertThat(eventually { hospital in ran }).isTrue()
+            assertThat(ran).containsOnly(hospital)
+
+            snapshot = snapshotOf(databaseOf)
+
+            assertThat(eventually { ran.containsAll(active) }).describedAs("the clinics' database is worked once it has active tenants").isTrue()
+            assertThat(ran).doesNotContain(suspended)
+        } finally {
+            runner.close()
+        }
     }
 
     @Test
@@ -278,7 +379,6 @@ class TenantJobRunnerTest {
             assertThat(Duration.ofNanos(System.nanoTime() - began)).isLessThan(Duration.ofSeconds(3))
 
             val seen = ran.size
-            assertThat(runner.round(job, wait)).describedAs("a closed runner runs no round").isEmpty()
             held.countDown()
             Thread.sleep(300)
             // The turns that were under way end; no tenant after them is started.
@@ -290,9 +390,9 @@ class TenantJobRunnerTest {
 
     @Test
     fun `with no reading of the catalogue there is no tenant to run`() {
+        snapshot = null
         val ran = CopyOnWriteArrayList<TenantId>()
-        val runner = TenantJobRunner({ null }, TransactionTemplate(NoTransactions()))
-        assertThat(runner.round(Job { ran += CurrentTenant.get() }, wait)).isEmpty()
+        assertThat(runner().roundOfEachDatabase(Job { ran += CurrentTenant.get() })).isEmpty()
         assertThat(ran).isEmpty()
     }
 

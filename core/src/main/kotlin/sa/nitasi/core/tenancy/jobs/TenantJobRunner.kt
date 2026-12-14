@@ -18,25 +18,32 @@ import sa.nitasi.core.tenancy.routing.TenantRouting
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The runner of scheduled jobs (docs/tenancy.md, "Carrying the tenant inside the core";
  * docs/events.md, "The runner, as designed"). It is a place that binds a tenant, listed in
  * `TenantBindingPlaces` and agreed by the owner on 14 December 2026.
  *
- * - **Jobs are declared, never called.** It runs the [jobs] that modules declare, each on a thread of
- *   its own, in rounds. It offers module code no way to ask for a round.
- * - **Tenants come from the catalogue** ([catalogue], the core's latest reading), and only those
- *   listed as active. A job names no tenant.
- * - **One transaction for each turn,** with the tenant bound for that transaction only.
- * - **Databases side by side, tenants of one database one after another,** in a new random order each
- *   round: a job holds at most one connection to each database from this copy of the core.
- * - **A busy tenant gets more turns,** for up to [SLICE], when the job says it has more to do.
- * - **One database's trouble stays there.** When a tenant's database cannot be reached, the rest of
- *   that database's tenants are left for the round. A database still at work from an earlier round
- *   is left out. A round waits a limited time for its databases.
- * - **Stopping** starts no more turns and waits a bounded time for those under way.
+ * - **Jobs are declared, never called.** It runs the [jobs] that modules declare. It offers module
+ *   code no way to ask for a round.
+ * - **A schedule of its own for each database.** For each job, a watcher starts a schedule for each
+ *   tenant database that has active tenants, and each schedule runs that database's rounds, one
+ *   after another, with the pause that the job asks for. A database that is slow, or stops
+ *   answering, delays only its own rounds.
+ * - **Tenants come from the catalogue** ([catalogue], the core's latest reading, read again for each
+ *   round), and only those listed as active. A job names no tenant.
+ * - **One transaction for each turn,** with the tenant bound for that transaction only, on a thread
+ *   started for that turn, so that nothing a turn leaves in a thread-local reaches the next tenant.
+ * - **The tenants of one database one after another,** in a new random order each round: a job holds
+ *   at most one connection to each database from this copy of the core.
+ * - **A busy tenant gets more turns,** for up to [SLICE], when the job says it has more to do. A turn
+ *   that meets something every tenant would meet ends the round, when the job says so.
+ * - **When a tenant's database cannot be reached,** the rest of that database's tenants are left for
+ *   the round.
+ * - **Nothing ends the rounds but stopping.** Whatever a job throws, an error included, is logged
+ *   and the next round comes as usual.
+ * - **Stopping** starts no more rounds or turns and waits a bounded time for those under way.
  */
 internal class TenantJobRunner(
     private val catalogue: () -> CatalogueSnapshot?,
@@ -44,45 +51,73 @@ internal class TenantJobRunner(
     private val jobs: List<TenantJob<*>> = emptyList(),
     private val stopWait: Duration = STOP_WAIT,
     private val afterAFailedRound: Duration = AFTER_A_FAILED_ROUND,
+    /** How often each job's watcher looks for databases that have active tenants and no schedule. */
+    private val lookEvery: Duration = LOOK_EVERY,
 ) : AutoCloseable {
 
     private val log = LoggerFactory.getLogger(TenantJobRunner::class.java)
 
-    /** For each job, the databases whose turns of an earlier round are still under way. */
-    private val busy = ConcurrentHashMap<TenantJob<*>, MutableSet<UUID>>()
+    /** Each job's watcher. */
+    private val watchers = ArrayList<Thread>()
 
-    /** The threads of every database's turns that are under way, for stopping. */
-    private val underWay: MutableSet<Thread> = ConcurrentHashMap.newKeySet()
-
-    private val loops = ArrayList<Thread>()
+    /** The schedule of each job for each database, while it runs. */
+    private val schedules = ConcurrentHashMap<Pair<TenantJob<*>, UUID>, Thread>()
 
     @Volatile
     private var stopping = false
 
-    /** Starts each job's rounds on a thread of its own. The first round comes after [FIRST_ROUND_AFTER]. */
+    /** Starts each job's watcher, which starts the schedules. The first round of a schedule comes after [FIRST_ROUND_AFTER]. */
     @Synchronized
     fun start() {
         check(!stopping) { "The runner of scheduled jobs has stopped" }
         jobs.forEach { job ->
-            loops += Thread.ofPlatform().daemon().name("nitasi-job-${job.name}").start { loop(job) }
-            log.info("The job \"{}\" runs once for each active tenant, in rounds", job.name)
+            val watcher = Thread.ofPlatform().daemon().name("nitasi-job-${job.name}").unstarted { watch(job) }
+            watchers += watcher
+            watcher.start()
+            log.info("The job \"{}\" runs for each active tenant, in rounds for each database", job.name)
         }
     }
 
-    private fun <T> loop(job: TenantJob<T>) {
-        var pause = FIRST_ROUND_AFTER
+    private fun watch(job: TenantJob<*>) {
         while (!stopping) {
             try {
-                Thread.sleep(pause)
-            } catch (_: InterruptedException) {
-                return
+                startSchedules(job)
+            } catch (e: Throwable) {
+                log.error("The runner of scheduled jobs could not look for databases for the job \"{}\"; it looks again soon", job.name, e)
             }
-            if (stopping) return
+            if (!pause(lookEvery)) return
+        }
+    }
+
+    /** Starts a schedule of [job] for each database that has active tenants and none yet. */
+    private fun startSchedules(job: TenantJob<*>) {
+        val databases = catalogue()?.tenants?.values?.filter { it.isActive }?.map { it.databaseId }?.toSet() ?: return
+        databases.forEach { database ->
+            val key = job to database
+            if (stopping || schedules.containsKey(key)) return@forEach
+            // Made unstarted and known before it starts, so a schedule that ends at once is never left in the map.
+            val schedule = Thread.ofVirtual().name("nitasi-job-${job.name}-schedule").unstarted {
+                try {
+                    schedule(job, database)
+                } finally {
+                    schedules.remove(key)
+                }
+            }
+            if (schedules.putIfAbsent(key, schedule) == null) schedule.start()
+        }
+    }
+
+    /** One database's rounds of [job], until stopping or until the database has no active tenant. */
+    private fun <T> schedule(job: TenantJob<T>, database: UUID) {
+        var pause = FIRST_ROUND_AFTER
+        while (pause(pause)) {
+            val tenants = activeTenants()[database]
+            if (tenants.isNullOrEmpty()) return
             pause = try {
                 job.beforeRound()
-                job.afterRound(round(job, ROUND_WAIT)).takeUnless { it.isNegative } ?: Duration.ZERO
-            } catch (e: Exception) {
-                // A round that throws must not end the rounds: the job would never run again, and nothing would say so.
+                maxOf(job.afterRound(roundOf(job, tenants), pause), TenantJob.SHORTEST_PAUSE)
+            } catch (e: Throwable) {
+                // Whatever is thrown, the rounds go on: a job that stopped would never run again, and nothing would say so.
                 if (stopping) return
                 log.error("A round of the job \"{}\" failed; the next one comes after {}", job.name, afterAFailedRound, e)
                 afterAFailedRound
@@ -90,83 +125,102 @@ internal class TenantJobRunner(
         }
     }
 
+    /** The active tenants of each database, from the latest reading of the catalogue. */
+    private fun activeTenants(): Map<UUID, List<TenantId>> =
+        catalogue()?.tenants?.values?.filter { it.isActive }?.groupBy({ it.databaseId }, { it.id }) ?: emptyMap()
+
     /**
-     * One round of [job]: its work once for each active tenant, with that tenant bound, each turn in a
-     * transaction of its own. Returns what happened in each turn that ended within [wait]; a database
-     * still at work finishes in the background, and is left out of this job's rounds until it has.
-     *
-     * Refuses while a tenant is bound. The runner's own threads start with no binding, so the binder
-     * itself could not refuse a round asked for from inside a request.
+     * One round of [job] over [tenants], all of one database: each tenant's turn in turn, in a new
+     * random order. Refuses while a tenant is bound: the turns run on threads of their own, which
+     * start with no binding, so the binder itself could not refuse a round asked for from inside a
+     * request.
      */
-    internal fun <T> round(job: TenantJob<T>, wait: Duration): List<TenantTurn<T>> {
+    internal fun <T> roundOf(job: TenantJob<T>, tenants: List<TenantId>): List<TenantTurn<T>> {
         if (CurrentTenant.isBound) throw TenantAlreadyBound()
-        if (stopping) return emptyList()
-        val snapshot = catalogue() ?: return emptyList()
-        val busyDatabases = busy.computeIfAbsent(job) { ConcurrentHashMap.newKeySet() }
-        val turns = ConcurrentLinkedQueue<TenantTurn<T>>()
-        val started = snapshot.tenants.values
-            .filter { it.isActive }
-            .groupBy({ it.databaseId }, { it.id })
-            .mapNotNull { (database, tenants) ->
-                if (!busyDatabases.add(database)) {
-                    tenants.forEach { turns += TenantTurn.Skipped(it) }
-                    return@mapNotNull null
-                }
-                try {
-                    Thread.ofVirtual().name("nitasi-job-${job.name}-turns").start {
-                        try {
-                            workDatabase(job, tenants.shuffled(), turns)
-                        } finally {
-                            busyDatabases.remove(database)
-                            underWay.remove(Thread.currentThread())
-                        }
-                    }.also { underWay += it }
-                } catch (e: Throwable) {
-                    busyDatabases.remove(database)
-                    throw e
-                }
+        val turns = ArrayList<TenantTurn<T>>()
+        val order = tenants.shuffled()
+        for ((i, tenant) in order.withIndex()) {
+            if (stopping) break
+            val sliceEnds = System.nanoTime() + SLICE.toNanos()
+            var last: TenantTurn<T>? = null
+            while (last == null) {
+                val one = turnOnAThreadOfItsOwn(job, tenant)
+                turns += one
+                val again = !stopping && one is TenantTurn.Done && asks(job) { job.hasMore(one.value) } && System.nanoTime() < sliceEnds
+                if (!again) last = one
             }
-        val deadline = System.nanoTime() + wait.toNanos()
-        for (thread in started) {
-            val left = deadline - System.nanoTime()
-            if (left <= 0) break
-            try {
-                thread.join(Duration.ofNanos(left))
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+            val turn: TenantTurn<T> = last
+            val rest = order.drop(i + 1)
+            if (turn is TenantTurn.NotServed && turn.reason in WHOLE_DATABASE) {
+                // Each of the others would wait as long for the same database.
+                rest.forEach { turns += TenantTurn.NotServed(it, turn.reason) }
+                break
+            }
+            if (turn is TenantTurn.Done && asks(job) { job.endsRound(turn.value) }) {
+                rest.forEach { turns += TenantTurn.Skipped(it) }
                 break
             }
         }
-        return turns.toList()
+        return turns
     }
 
-    /** The turns of one database's tenants, one after another. */
-    private fun <T> workDatabase(job: TenantJob<T>, tenants: List<TenantId>, turns: MutableCollection<TenantTurn<T>>) {
-        for ((i, tenant) in tenants.withIndex()) {
-            if (stopping) return
-            val sliceEnds = System.nanoTime() + SLICE.toNanos()
-            var turn: TenantTurn<T>
-            do {
-                turn = turnOf(job, tenant)
-                turns += turn
-            } while (!stopping && turn is TenantTurn.Done && job.hasMore(turn.value) && System.nanoTime() < sliceEnds)
-            if (turn is TenantTurn.NotServed && turn.reason in WHOLE_DATABASE) {
-                // Each of the others would wait as long for the same database.
-                tenants.drop(i + 1).forEach { turns += TenantTurn.NotServed(it, turn.reason) }
-                return
-            }
+    /**
+     * One round of [job] for each database, side by side, and waits for all of them: for the tests,
+     * which look at one round at a time. The running core uses the schedules.
+     */
+    internal fun <T> roundOfEachDatabase(job: TenantJob<T>): Map<UUID, List<TenantTurn<T>>> {
+        if (CurrentTenant.isBound) throw TenantAlreadyBound()
+        val rounds = ConcurrentHashMap<UUID, List<TenantTurn<T>>>()
+        activeTenants().map { (database, tenants) ->
+            Thread.ofVirtual().name("nitasi-job-${job.name}-schedule").start { rounds[database] = roundOf(job, tenants) }
+        }.forEach { it.join() }
+        return rounds
+    }
+
+    /** Asks [job] one of its questions after a turn. A job that throws here is taken to say no. */
+    private fun <T> asks(job: TenantJob<T>, question: () -> Boolean): Boolean =
+        try {
+            question()
+        } catch (e: Throwable) {
+            log.error("The job \"{}\" failed to answer after a turn; the runner goes on as if it had said no", job.name, e)
+            false
         }
+
+    /**
+     * One turn on a thread started for it, so that nothing it leaves in a thread-local reaches the
+     * next tenant. It is waited for without a limit: a turn whose database stops answering holds up
+     * its own database's rounds only (docs/events.md, known limit 8).
+     */
+    private fun <T> turnOnAThreadOfItsOwn(job: TenantJob<T>, tenant: TenantId): TenantTurn<T> {
+        val answer = AtomicReference<TenantTurn<T>>()
+        Thread.ofVirtual().name("nitasi-job-${job.name}-turn").start { answer.set(turnOf(job, tenant)) }.join()
+        return answer.get() ?: TenantTurn.Failed(tenant, IllegalStateException("The turn of tenant $tenant ended with no answer"))
     }
 
-    /** One turn: [tenant] bound, one transaction, the binding ending with it. */
+    /** One turn: [tenant] bound, one transaction, the binding ending with it. Whatever is thrown is the turn's answer. */
     private fun <T> turnOf(job: TenantJob<T>, tenant: TenantId): TenantTurn<T> =
         try {
             @Suppress("UNCHECKED_CAST")
             TenantTurn.Done(tenant, TenantBinder.bind(tenant) { transactions.execute { job.forTenant() } as T })
-        } catch (e: Exception) {
-            val notServed = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<TenantNotServed>().firstOrNull()
+        } catch (e: Throwable) {
+            val notServed = generateSequence(e) { it.cause }.filterIsInstance<TenantNotServed>().firstOrNull()
             if (notServed != null) TenantTurn.NotServed(tenant, notServed.reason) else TenantTurn.Failed(tenant, e)
         }
+
+    /** Waits [length], a little at a time, and says false if the runner is stopping or the thread is interrupted. */
+    private fun pause(length: Duration): Boolean {
+        val until = System.nanoTime() + length.toNanos()
+        while (!stopping) {
+            val left = until - System.nanoTime()
+            if (left <= 0) return true
+            try {
+                Thread.sleep(Duration.ofNanos(minOf(left, STEP.toNanos())))
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return false
+    }
 
     /**
      * Starts no more rounds or turns, and waits up to [stopWait] for the turns under way. A turn that
@@ -174,21 +228,17 @@ internal class TenantJobRunner(
      */
     override fun close() {
         stopping = true
-        synchronized(this) { loops.toList() }.forEach { it.interrupt() }
         val deadline = System.nanoTime() + stopWait.toNanos()
-        (loops + underWay).forEach { thread ->
+        (synchronized(this) { watchers.toList() } + schedules.values).forEach { thread ->
             val left = deadline - System.nanoTime()
             if (left > 0) runCatching { thread.join(Duration.ofNanos(left)) }
         }
-        val left = underWay.size
-        if (left > 0) log.warn("{} database(s) still had a job's turn under way when the runner stopped; those turns end with their transactions", left)
+        val left = schedules.size
+        if (left > 0) log.warn("{} schedule(s) still had a job's turn under way when the runner stopped; those turns end with their transactions", left)
     }
 
     companion object {
-        /** How long a round waits for its databases before it reports what has ended. */
-        val ROUND_WAIT: Duration = Duration.ofSeconds(30)
-
-        /** How long a busy tenant keeps its database's thread before the next tenant's turn. */
+        /** How long a busy tenant keeps its database's schedule before the next tenant's turn. */
         val SLICE: Duration = Duration.ofMillis(500)
 
         /** How long stopping waits for the turns under way: inside the platform's 30 seconds of grace. */
@@ -196,6 +246,10 @@ internal class TenantJobRunner(
 
         val FIRST_ROUND_AFTER: Duration = Duration.ofSeconds(1)
         val AFTER_A_FAILED_ROUND: Duration = Duration.ofSeconds(5)
+        val LOOK_EVERY: Duration = Duration.ofSeconds(1)
+
+        /** How often a pause looks whether the runner is stopping. */
+        private val STEP: Duration = Duration.ofMillis(100)
 
         /** Refusals that every tenant of the same database would meet. */
         private val WHOLE_DATABASE = setOf(TenantNotServed.Reason.DATABASE_UNREACHABLE, TenantNotServed.Reason.DATABASE_REFUSED)
