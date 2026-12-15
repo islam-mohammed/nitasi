@@ -198,7 +198,7 @@ to that customer's audit log.
   | Web request after sign-in | The token, checked against the address |
   | Event consumer | The event's envelope |
   | Workflow activity | The workflow's input |
-  | Scheduled job | A runner that runs the job once for each tenant, each in its own transaction |
+  | Scheduled job | A runner that runs the job once for each tenant, each in its own transaction. Designed in P1-07: modules declare jobs, which the runner in `tenancy` calls, and a build rule lists every job ([events.md](events.md#the-runner-as-designed); agreed by the owner on 14 December 2026) |
   | Tests | The test |
 
 - **As built (step 3).** `TenantId` refuses anything but a version 7 UUID. Every module reads the
@@ -228,7 +228,10 @@ to that customer's audit log.
 | Health check | The catalogue's reader | The catalogue and the state of the pools. It does not query tenant databases |
 | Migration step | The owner role, which the running core never holds | Tables. A change to rows runs once for each tenant, with that tenant set |
 | Creating a tenant | The owner role | The `tenant` table, with the new tenant set |
-| Event relay | Decided in P1-07 | The outbox only |
+
+The event relay has none of its own: it is a job, which the runner of scheduled jobs runs once for
+each tenant with that tenant bound, through the routing like every module (P1-07,
+[events.md](events.md); decided by the owner on 14 December 2026).
 
 ### The routing, as built (step 5)
 
@@ -747,7 +750,7 @@ binding, never from the request.** Each task below applies it.
 
 | Store | Rule | Task |
 | --- | --- | --- |
-| Events | Every event carries the tenant. A consumer binds the tenant from it. The relay must read every tenant's events in a database: either it loops over tenants as the core's role, or it gets its own role and a policy on that one table under T7 | P1-07, P1-08 |
+| Events | Every event carries the tenant, taken from the binding. A consumer binds the tenant from it. The relay reads each tenant's events with that tenant bound, as a job of the runner, never with a role of its own ([events.md](events.md)). Only the core writes the `nitasi.*` topics: a consumer acts for the tenant that an event names, so whoever may write those topics chooses it | P1-07, P1-08, P1-30 |
 | Workflows | The workflow's input carries the tenant, and its ID starts with it | P1-09 |
 | Files | The path starts with the tenant. A download link is issued only after a database check | P1-18 |
 | Search | See "Indexes" above. A separate search engine must keep tenants apart too | P1-20 |
@@ -767,6 +770,7 @@ binding, never from the request.** Each task below applies it.
 | Customer holds its own key | Possible, with its own server | Not possible |
 | A heavy user slows others | No, with its own server | Possible. Limited by time limits on statements |
 | Leaving | The database and its backups are deleted | Its rows are deleted. They stay in backups until those expire |
+| Events in the event log | In the cell's Kafka, with every other customer's events, until Kafka's retention ends (30 days), whatever server or key the customer has ([events.md](events.md#kafkas-settings)) | The same |
 | Cost | A database for each customer | Lowest for each clinic |
 
 A clinic that outgrows the shared database moves to a dedicated one. Because the tables are the
@@ -791,8 +795,9 @@ P1-01.
 4. **The core holds every database's login.** Whoever takes over the core process reaches them
    all. Running one core for each hospital would remove this. It is not built, but the design
    allows it: an on-premise installation is exactly that.
-5. **Roles that pass the policy on purpose.** A dump role, and a relay role if P1-07 chooses one,
-   read every tenant in a database. Each is listed, does one job, and never serves a request.
+5. **Roles that pass the policy on purpose.** A dump role reads every tenant in a database. It is
+   listed, does one job, and never serves a request. The event relay has no such role: it reads
+   each tenant's events with that tenant bound (P1-07, [events.md](events.md)).
 6. **People with direct database access** are outside this design. Their access is limited and
    recorded by the infrastructure (P1-29, P1-30).
 7. **A fault in PostgreSQL's row-level security** would affect a shared database. Security updates

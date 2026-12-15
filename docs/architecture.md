@@ -13,7 +13,10 @@ This page is the short version for anyone working in the code.
 - **Five satellite services,** added as they are needed: integration hub, AI gateway, real-time,
   analytics, imaging.
 - **Events as the backbone.** A module writes an event to an outbox table in the same transaction
-  as its data. A relay publishes it to a Kafka-protocol event log.
+  as its data. A relay publishes it to a Kafka-protocol event log, at least once and in order for
+  each record. Designed in [events.md](events.md) (P1-07): the relay is a module of its own,
+  `events`, and runs as a job that the `tenancy` module runs for each customer in turn, with that
+  customer bound.
 - **Country packs.** Code sets, VAT rules, tooth numbering and gateways differ by country and are
   never written into a core module.
 - **One cell per country.** Patient data for Saudi Arabia stays in Saudi Arabia.
