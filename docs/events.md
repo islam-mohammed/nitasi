@@ -158,17 +158,24 @@ database has no active tenant left.
 The tenants of every round come from the catalogue that the core reads, and a build rule in
 `TenantJobRunnerTest`, which reads the compiled core, holds each way round it:
 
-- outside the tests, only `JobsConfiguration` makes a runner, from the routing's own catalogue; no
-  code calls its bean method or makes a configuration, which Spring does; the runner is final, so no
-  subclass can take its place, and its catalogue is a private, final field;
+- outside the tests, no class but `JobsConfiguration` names the runner's class at all: no other
+  code makes a runner, by its constructor, a factory or a lambda, or hands the class to Spring to
+  make one (`registerBean`, `createBean`); `JobsConfiguration` makes it from the routing's own
+  catalogue, and no code calls its bean method or makes a configuration, which Spring does; the
+  runner is final, so no subclass can take its place, and its catalogue is a private, final field;
 - a round reads its database's active tenants from that catalogue itself, and no method that code
   outside the runner may call takes a tenant or a collection of anything.
 
 The tests run a round of each database by hand (`roundOfEachDatabase`), with a runner of their own.
 The runner refuses it once it has started its schedules, so a job never has two rounds of one
 database at once; and since in the core only Spring makes a runner, and starts it at once, no code
-there can call it. Reflection, which no build rule can see, is left to review, as for the places that
-bind.
+there can call it.
+
+What the rule cannot see is a runner made from the class's name, written as a string, rather than
+from the class: by reflection, or as a Spring bean defined by that name. It is a known limit of this
+binding place. The module rule (`ModularityTests`) keeps other modules from naming `tenancy.jobs` in
+their code, but a string can name it from anywhere in the core, so review of every change is the
+defence, as for what the rule of the places that bind cannot see ([tenancy.md](tenancy.md#carrying-the-tenant-inside-the-core)).
 
 The list of jobs is `TenantJobs`, empty until the relay (step 4), and `TenantJobsRuleTest` names
 any class in the core that implements `TenantJob` and is not listed, proven on planted jobs written
