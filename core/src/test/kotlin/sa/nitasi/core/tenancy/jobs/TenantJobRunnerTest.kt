@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import com.tngtech.archunit.core.domain.JavaModifier
+import com.tngtech.archunit.core.importer.ClassFileImporter
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
@@ -108,9 +110,37 @@ class TenantJobRunnerTest {
 
         listOf(clinicA, hospital).forEach { bound ->
             assertThatThrownBy { TenantBinder.bind(bound) { runner.roundOfEachDatabase(job) } }.isInstanceOf(TenantAlreadyBound::class.java)
-            assertThatThrownBy { TenantBinder.bind(bound) { runner.roundOf(job, active) } }.isInstanceOf(TenantAlreadyBound::class.java)
         }
         assertThat(ran).isEmpty()
+    }
+
+    @Test
+    fun `no caller can name the tenants of a round - the runner takes them from the catalogue alone`() {
+        // Read from the compiled runner: every method that code outside it may call (Kotlin's
+        // internal is public in the compiled class) takes neither a tenant nor a collection of
+        // anything, so no caller can hand it the tenants to bind. Its own lambdas are private.
+        val runner = ClassFileImporter().importClasses(TenantJobRunner::class.java).get(TenantJobRunner::class.java)
+        val open = runner.methods.filter { JavaModifier.PRIVATE !in it.modifiers && JavaModifier.SYNTHETIC !in it.modifiers }
+        assertThat(open.map { it.name }).describedAs("the methods that callers may reach").anySatisfy { assertThat(it).startsWith("roundOfEachDatabase") }
+
+        val namesTenants = open.filter { method ->
+            method.rawParameterTypes.any { type ->
+                type.isArray || listOf(TenantId::class.java, Iterable::class.java, Map::class.java, Sequence::class.java).any { type.isAssignableTo(it) }
+            }
+        }
+        assertThat(namesTenants.map { it.fullName }).describedAs("methods through which a caller could name the tenants of a round").isEmpty()
+    }
+
+    @Test
+    fun `a round by hand is refused once the schedules run, so a job never has two rounds of one database at once`() {
+        val job = Job(every = Duration.ofMillis(20)) { CurrentTenant.get() }
+        val runner = runner(listOf(job))
+        try {
+            runner.start()
+            assertThatThrownBy { runner.roundOfEachDatabase(job) }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("before the runner starts")
+        } finally {
+            runner.close()
+        }
     }
 
     @Test

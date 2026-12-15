@@ -66,10 +66,14 @@ internal class TenantJobRunner(
     @Volatile
     private var stopping = false
 
+    @Volatile
+    private var started = false
+
     /** Starts each job's watcher, which starts the schedules. The first round of a schedule comes after [FIRST_ROUND_AFTER]. */
     @Synchronized
     fun start() {
         check(!stopping) { "The runner of scheduled jobs has stopped" }
+        started = true
         jobs.forEach { job ->
             val watcher = Thread.ofPlatform().daemon().name("nitasi-job-${job.name}").unstarted { watch(job) }
             watchers += watcher
@@ -91,8 +95,7 @@ internal class TenantJobRunner(
 
     /** Starts a schedule of [job] for each database that has active tenants and none yet. */
     private fun startSchedules(job: TenantJob<*>) {
-        val databases = catalogue()?.tenants?.values?.filter { it.isActive }?.map { it.databaseId }?.toSet() ?: return
-        databases.forEach { database ->
+        databasesWithActiveTenants().forEach { database ->
             val key = job to database
             if (stopping || schedules.containsKey(key)) return@forEach
             // Made unstarted and known before it starts, so a schedule that ends at once is never left in the map.
@@ -111,11 +114,10 @@ internal class TenantJobRunner(
     private fun <T> schedule(job: TenantJob<T>, database: UUID) {
         var pause = FIRST_ROUND_AFTER
         while (pause(pause)) {
-            val tenants = activeTenants()[database]
-            if (tenants.isNullOrEmpty()) return
+            if (activeTenantsOf(database).isEmpty()) return
             pause = try {
                 job.beforeRound()
-                maxOf(job.afterRound(roundOf(job, tenants), pause), TenantJob.SHORTEST_PAUSE)
+                maxOf(job.afterRound(roundOf(job, database), pause), TenantJob.SHORTEST_PAUSE)
             } catch (e: Throwable) {
                 // Whatever is thrown, the rounds go on: a job that stopped would never run again, and nothing would say so.
                 if (stopping) return
@@ -125,20 +127,28 @@ internal class TenantJobRunner(
         }
     }
 
-    /** The active tenants of each database, from the latest reading of the catalogue. */
-    private fun activeTenants(): Map<UUID, List<TenantId>> =
-        catalogue()?.tenants?.values?.filter { it.isActive }?.groupBy({ it.databaseId }, { it.id }) ?: emptyMap()
+    /**
+     * The databases that have active tenants, and the active tenants of one database, from the latest
+     * reading of the catalogue. Each reads the whole reading, which costs little next to a round's
+     * transactions while a cell holds hundreds of tenants (docs/events.md, "How far it scales").
+     */
+    private fun databasesWithActiveTenants(): Set<UUID> =
+        catalogue()?.tenants?.values?.filter { it.isActive }?.map { it.databaseId }?.toSet() ?: emptySet()
+
+    private fun activeTenantsOf(database: UUID): List<TenantId> =
+        catalogue()?.tenants?.values?.filter { it.isActive && it.databaseId == database }?.map { it.id } ?: emptyList()
 
     /**
-     * One round of [job] over [tenants], all of one database: each tenant's turn in turn, in a new
-     * random order. Refuses while a tenant is bound: the turns run on threads of their own, which
-     * start with no binding, so the binder itself could not refuse a round asked for from inside a
-     * request.
+     * One round of [job] over the active tenants of [database], which it reads from the catalogue
+     * itself: no caller names a tenant (TenantJobRunnerTest reads the runner's methods to keep it
+     * so). Each tenant's turn in turn, in a new random order. Refuses while a tenant is bound: the
+     * turns run on threads of their own, which start with no binding, so the binder itself could not
+     * refuse a round asked for from inside a request.
      */
-    internal fun <T> roundOf(job: TenantJob<T>, tenants: List<TenantId>): List<TenantTurn<T>> {
+    private fun <T> roundOf(job: TenantJob<T>, database: UUID): List<TenantTurn<T>> {
         if (CurrentTenant.isBound) throw TenantAlreadyBound()
         val turns = ArrayList<TenantTurn<T>>()
-        val order = tenants.shuffled()
+        val order = activeTenantsOf(database).shuffled()
         for ((i, tenant) in order.withIndex()) {
             if (stopping) break
             val sliceEnds = System.nanoTime() + SLICE.toNanos()
@@ -166,13 +176,16 @@ internal class TenantJobRunner(
 
     /**
      * One round of [job] for each database, side by side, and waits for all of them: for the tests,
-     * which look at one round at a time. The running core uses the schedules.
+     * which look at one round at a time. The tenants come from the catalogue, as for a schedule.
+     * Refused once the runner has started, so that a job never has two rounds of one database at
+     * once: the running core uses the schedules alone.
      */
     internal fun <T> roundOfEachDatabase(job: TenantJob<T>): Map<UUID, List<TenantTurn<T>>> {
+        check(!started) { "A round by hand is for the tests, before the runner starts its schedules" }
         if (CurrentTenant.isBound) throw TenantAlreadyBound()
         val rounds = ConcurrentHashMap<UUID, List<TenantTurn<T>>>()
-        activeTenants().map { (database, tenants) ->
-            Thread.ofVirtual().name("nitasi-job-${job.name}-schedule").start { rounds[database] = roundOf(job, tenants) }
+        databasesWithActiveTenants().map { database ->
+            Thread.ofVirtual().name("nitasi-job-${job.name}-schedule").start { rounds[database] = roundOf(job, database) }
         }.forEach { it.join() }
         return rounds
     }
