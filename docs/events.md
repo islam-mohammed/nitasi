@@ -161,8 +161,10 @@ The tenants of every round come from the catalogue that the core reads, and a bu
 - outside the tests, no class but `JobsConfiguration` names the runner's class at all: no other
   code makes a runner, by its constructor, a factory or a lambda, or hands the class to Spring to
   make one (`registerBean`, `createBean`); `JobsConfiguration` makes it from the routing's own
-  catalogue, and no code calls its bean method or makes a configuration, which Spring does; the
-  runner is final, so no subclass can take its place, and its catalogue is a private, final field;
+  catalogue, and no code names `JobsConfiguration` itself, so none calls its bean method, makes it,
+  or brings it into a Spring context of its own (`@Import`) for a second runner: Spring finds it by
+  scanning; the runner is final, so no subclass can take its place, and its catalogue is a private,
+  final field;
 - a round reads its database's active tenants from that catalogue itself, and no method that code
   outside the runner may call takes a tenant or a collection of anything.
 
