@@ -150,10 +150,28 @@ class TenantJobRunnerTest {
             .toSet()
         assertThat(makers).describedAs("classes in the core that make a TenantJobRunner").containsExactly(configuration.name)
 
+        // Nor does any other code name the runner's class at all: not to make one, and not to have
+        // Spring make one from the class (registerBean, createBean), which a class literal, a type in a
+        // signature or a cast would show.
+        val namers = runner.directDependenciesToSelf
+            .map { it.originClass.name.substringBefore('$') }
+            .filterNot { it == runner.name }
+            .toSet()
+        assertThat(namers).describedAs("classes in the core that name TenantJobRunner").containsExactly(configuration.name)
+
         // No code calls the configuration's bean method, or makes a configuration: Spring does both.
         val beanMethod = configuration.methods.single { it.name == "tenantJobRunner" }
         assertThat(beanMethod.accessesToSelf).describedAs("calls of JobsConfiguration.tenantJobRunner in the core").isEmpty()
         assertThat(configuration.constructorCallsToSelf + configuration.constructorReferencesToSelf).describedAs("code that makes a JobsConfiguration").isEmpty()
+
+        // Nor does any code name the configuration at all, as an @Import or a Spring context of its own
+        // would: either gives a second, started runner over whatever routing that context holds. Spring
+        // finds the configuration by scanning, which names nothing.
+        val configurationNamers = configuration.directDependenciesToSelf
+            .map { it.originClass.name.substringBefore('$') }
+            .filterNot { it == configuration.name }
+            .toSet()
+        assertThat(configurationNamers).describedAs("classes in the core that name JobsConfiguration").isEmpty()
 
         // No subclass can take the runner's place, and its catalogue cannot be changed once it is made.
         assertThat(runner.modifiers).contains(JavaModifier.FINAL)
