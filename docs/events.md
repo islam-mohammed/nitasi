@@ -153,12 +153,17 @@ The runner is `TenantJobRunner` in `tenancy.jobs`, listed in `TenantBindingPlace
 `SCHEDULED_JOB_RUNNER`. It finds the jobs among the core's beans when it starts, and none is
 required. For each job a watcher looks at the catalogue once a second and starts a schedule, a
 virtual thread, for each database with active tenants that has none; a schedule ends when its
-database has no active tenant left. The list of jobs is `TenantJobs`, empty until the relay (step
-4), and `TenantJobsRuleTest` names any class in the core that implements `TenantJob` and is not
-listed, proven on planted jobs written as a class, an object, an object inside a function and a
-subclass. `TenantJobRunnerTest` shows the rules of the runner without a database, the schedules
-included; `TenantJobRunnerIT` shows a turn's binding, transaction and rows over a scratch cell, a
-database that cannot be reached, and one that stops answering while the others go on.
+database has no active tenant left. A round reads its database's active tenants from the catalogue
+itself, and no method that code outside the runner may call takes a tenant or a collection, so no
+caller can name the tenants of a round; `TenantJobRunnerTest` reads the compiled runner to keep it
+so. The tests run a round of each database by hand (`roundOfEachDatabase`), which the runner refuses
+once it has started its schedules, so a job never has two rounds of one database at once. The list
+of jobs is `TenantJobs`, empty until the relay (step 4), and `TenantJobsRuleTest` names any class in
+the core that implements `TenantJob` and is not listed, proven on planted jobs written as a class,
+an object, an object inside a function and a subclass. `TenantJobRunnerTest` shows the rules of the
+runner without a database, the schedules included; `TenantJobRunnerIT` shows a turn's binding,
+transaction and rows over a scratch cell, a database that cannot be reached, and one that stops
+answering while the others go on.
 
 ## One tenant's turn
 
@@ -399,7 +404,7 @@ The numbers are estimates, to be measured (P1-28).
 | Kafka's own client library, `kafka-clients` 4.4 (new dependency; the version Spring Boot 4.2 manages, the same as the local Kafka). It brings three compression libraries with native code (zstd-jni, lz4-java, snappy-java), which the relay does not use | One producer for each copy of the core, shared by all threads. A producer sends hundreds of thousands of small events a second; the relay needs far less | Low: it is named in one class of the relay. Any Kafka-protocol log with an idempotent producer works with it unchanged. Another kind of log means a new class of a few hundred lines |
 | Polling each tenant's outbox | Each copy reads each active tenant's outbox once a second when it is idle: five or six exchanges with the database (clearing the connection, the tenant, the limits, the read, the commit, the pool's check), about a millisecond of its time. 300 clinics and 3 copies make about 900 small transactions a second, most of them on the one server of the shared database. Beyond that, the copy that commits an event can wake the relay for its tenant at once and the others poll less often | Low: the runner and the relay are two classes |
 | Draining a backlog | A tenant with more to do gets turns for half a second at a time: about 1,000 events a second for each database by estimate | |
-| The runner | Databases side by side, one connection each; hundreds of databases for each copy | Low: one class |
+| The runner | Databases side by side, one connection each; hundreds of databases for each copy. Each schedule reads the whole latest reading of the catalogue before each round, so the cost of those readings grows with databases times tenants: microseconds at hundreds of tenants, far below a round's transactions. A reading grouped by database once, when the catalogue is read, would replace it if it ever counts | Low: one class |
 
 ## Alternatives considered
 
