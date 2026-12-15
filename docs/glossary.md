@@ -111,6 +111,7 @@ never from the department's name.
 | Treatment plan | خطة العلاج | In dentistry: procedures by tooth and surface, in stages, with a cost estimate and the patient's consent. | The dentist builds it. | Completed or stopped. | Dentist | P2-18 |
 | Care plan | خطة الرعاية التمريضية | The nursing goals and tasks for one admitted patient. | Admission assessment. | Discharge. | Nurse | P4-14 |
 | Consent | الإقرار بالموافقة | The patient's signed agreement to a treatment, after it has been explained. | Explained and signed. | The treatment is done, or consent is withdrawn. | The clinician who explains it | P2-05 |
+| Urgency of an operation | درجة استعجال العملية | How soon an operation must start: immediate (at once), urgent (within hours) or planned. It sets the place on the theatre list. | The surgeon decides to operate. | The operation starts. | Surgeon | **New.** It came with the page's drawing of emergency surgery (J11) |
 
 ## Money
 
@@ -214,6 +215,10 @@ In a small clinic one person plays several of these roles. The roles stay the sa
     hours; that intensive care hours run from the transfer in to the transfer out, with several
     stays added; and that length of stay is the date of discharge minus the date of admission,
     less leave days.
+- **The urgency of an operation.** The three values are Nitasi's own. Read on 15 December 2026,
+  through a fetch tool, on the page of NCEPOD, a UK body: its scale is immediate, urgent, expedited
+  and elective. Which scale Saudi hospitals use was not verified. A clinical advisor says whether
+  three values are enough.
 - **A change of class on a claim.** NPHIES's guide, in the pages read, does not say whether an
   emergency visit that becomes an admission is one claim or two, or how soon a payer must be told
   of an emergency admission.
