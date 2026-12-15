@@ -212,7 +212,10 @@ Inside the transaction that the runner opened, with the tenant bound:
    leaves the tenant for the next round. Writers are not held up: they only insert new rows.
 3. Check that every row belongs to the bound tenant. The policy already ensures it; the check makes
    a broken policy stop the relay instead of publishing.
-4. Send them to Kafka in waves (see [Order](#order)). After each wave, mark the events that Kafka
+4. If clearing is due, clear old published events, whether events are waiting or not (see
+   [Marking and clearing](#marking-and-clearing)). It comes before anything is sent, so that a
+   clearing that fails rolls back no mark of an event that Kafka has confirmed.
+5. Send them to Kafka in waves (see [Order](#order)). After each wave, mark the events that Kafka
    confirmed: `update outbox_event set published_at = now() where tenant_id = :tenant and id in
    (:confirmed)`. Marking as it goes also keeps the transaction from sitting idle while Kafka is
    slow. No wave starts after 20 seconds; what is left waits for the next turn. A wave has a limit
@@ -220,17 +223,19 @@ Inside the transaction that the runner opened, with the tenant bound:
    answers are waited for two seconds more, and if some went unanswered the cluster is asked, for at
    most seven ([When Kafka is down](#when-kafka-is-down)). The rest of a wave that runs out of time
    waits for the next turn.
-5. If clearing is due, clear old published events, whether events were waiting or not (see
-   [Marking and clearing](#marking-and-clearing)).
 6. The runner commits. If the commit fails, the events stay unpublished and are sent again: a
    duplicate, never a loss.
 
 If the batch was full and every event was confirmed, the turn tells the runner that the tenant has
 more to do.
 
-So a turn holds its events' rows locked for about 40 seconds at most while Kafka is slow: the last
-wave starts by 20 seconds, and takes at most 19. The locks hold up nobody who writes an event, as
-writers only insert; they hold up a migration that changes the table (known limit 10).
+So a turn holds its events' rows locked for about 47 seconds at most while Kafka is slow: the last
+wave starts by 20 seconds, and takes about 27 at most, as a send that starts just before the
+wave's limit can still wait the whole send timeout to learn where its topic is or for room in the
+producer, and the cluster may then be asked for seven. That is still under the 60 seconds that
+the transaction may sit idle, since each wave ends with a statement. The locks hold up nobody who
+writes an event, as writers only insert; they hold up a migration that changes the table (known
+limit 10).
 
 ## Topic, key and what an event looks like in Kafka
 
@@ -314,9 +319,10 @@ order, and let a consumer skip duplicates by record instead of keeping every eve
   database then waits twice as long as before its next round, at most a minute; each database finds
   Kafka back for itself. The relay logs once when Kafka becomes unavailable and once when it is
   back.
-- **A send that fails as it is handed over stops its wave,** as one does that waited the whole send
-  timeout to learn where its topic is: the events after it are not sent, since each would wait as
-  long, and they wait for the next turn.
+- **A send that fails as it is handed over, in a way that counts as Kafka unavailable, stops its
+  wave,** as one does that waited the whole send timeout to learn where its topic is: the events
+  after it are not sent, since each would wait as long, and they wait for the next turn. An event
+  refused on the spot, such as one too large, does not stop the wave.
 - **A broken producer is made again.** A producer that breaks, for instance when the broker no
   longer knows its sequence of sends, is replaced by a new one for the next wave. Only the one that
   broke is replaced, and it is closed with time for the sends of other rounds still in flight on it
@@ -379,11 +385,13 @@ with it, and the other databases' schedules go on, so only its own tenants wait.
 - **Marked** with the database's time in `published_at`, in the same transaction, only for events
   that Kafka confirmed, after each wave.
 - **Cleared** by the relay: events published more than 7 days ago are deleted, a thousand at a time,
-  at the end of a turn, whether it sent events or found nothing waiting; a busy tenant always has
+  at the start of a turn, before it sends, whether events are waiting or not; a busy tenant always has
   something waiting. A turn that deleted fewer than a thousand leaves the tenant alone for an hour
   from that copy of the core; one that deleted a full thousand leaves more for the next turn, a
-  second or less later. They are kept that long so that an event can be looked at, or sent again by
-  hand, after a consumer or Kafka lost it. Sending again by hand is not built.
+  second or less later. A clearing that fails, such as one that meets the statement limit, fails its
+  turn before anything is sent, and that copy does not try it again for an hour, so the tenant's
+  events go in the next turn. They are kept that long so that an event can be looked at, or sent
+  again by hand, after a consumer or Kafka lost it. Sending again by hand is not built.
 - **What clearing keeps up with.** A hospital that writes 100,000 events a day keeps about 700,000
   published events, about 700 MB by the estimate above, and has some 4,000 to delete each hour.
   One turn's delete of a thousand rows, found by the primary key, takes tens of milliseconds by
@@ -483,17 +491,20 @@ one copy at a time, which is what the order needs.
   kept matches the trigger of V7), and `KafkaEventLogTest`, which gives `KafkaEventLog` Kafka's own
   `MockProducer` and a stand-in for the cluster's list of topics: how each failure is read, asking
   the cluster, a wave stopped by an unanswered send or by its time limit, the record held when
-  others of its wave went, a broken producer replaced once and only that one, and the producer's
-  settings. `OutboxRelayIT` over a scratch cell with a stand-in for Kafka (`StandInLog`), the
-  clearing of a busy outbox and the health after an outage included; `OutboxRelayInTheApplicationIT`
-  through the running core and the local Kafka.
+  others of its wave went, a broken producer replaced once and only that one, closing while sends
+  are pending with a stand-in producer that fails them from its own thread as Kafka's does, and the
+  producer's settings. `OutboxRelayIT` over a scratch cell with a stand-in for Kafka (`StandInLog`),
+  the clearing of a busy outbox, clearing before the turn sends, and the health after an outage
+  included; `OutboxRelayInTheApplicationIT` through the running core and the local Kafka.
 - **Not tested.** Against a real Kafka, only the way that works: an outage, a partition without a
   leader, a topic that does not exist (the local Kafka makes one when it is first used), a producer
   that breaks, and asking a real cluster for its topics are shown with `MockProducer` and stand-ins
   only, so how Kafka's client really fails in each case rests on its documentation. `SSL` is not
   tried: the local Kafka and the pipeline use `PLAINTEXT`. The limits of a turn's transaction (30
   seconds a statement, 60 idle) are set and not shown to end a turn. The health is read from its
-  indicator, not through the endpoint. How long clearing and a backlog take is an estimate.
+  indicator, not through the endpoint. Stopping the core while sends are pending is shown only with
+  the stand-in producer, not with Kafka's own client, and a clearing that fails is not made to fail
+  in a test. How long clearing and a backlog take is an estimate.
 
 ## Settings
 
@@ -595,7 +606,7 @@ The numbers are estimates, to be measured (P1-28).
    a restore to an earlier point, Kafka may hold events whose changes the database no longer has.
    The plans for failover and restore (P6-03, P1-33) must allow for it.
 10. **A migration of the outbox waits behind a slow turn.** A turn holds its events' rows for about
-    40 seconds at most while Kafka is slow ([One tenant's turn](#one-tenants-turn)). A migration that
+    47 seconds at most while Kafka is slow ([One tenant's turn](#one-tenants-turn)). A migration that
     changes `outbox_event` takes a lock that waits for that turn to end, and while it waits every
     module's insert of an event waits behind it, so writing an event can take that long. The
     migration step sets no `lock_timeout`; a migration that changes the outbox sets one for itself
@@ -610,8 +621,8 @@ The numbers are estimates, to be measured (P1-28).
 | Each declared job's work runs once for each active tenant, with its own tenant bound, in a transaction; a tenant that is not active is not run; a failure stays with its tenant; a database that is down or stops answering delays only its own rounds; a busy tenant gets more turns; stopping waits a bounded time | `TenantJobRunnerTest`, with no database; `TenantJobRunnerIT`, over a scratch cell |
 | Only listed jobs exist, and only the listed places bind a tenant | `TenantJobsRuleTest`, `TenantBindingRuleTest` |
 | Waves: the next event of a record only after the one before is confirmed; a refused event holds back its record only; Kafka unavailable stops the turn and keeps what was confirmed | `InOrderTest`, with no database |
-| How Kafka's answers are read: Kafka down, a kind or an event refused, a missing topic, a record held when others of its wave went; a wave's time limit; a broken producer replaced once, and only that one; the producer's settings | `KafkaEventLogTest`, with Kafka's `MockProducer` and no network |
-| A busy outbox is cleared in the turns that send, a thousand at a time until none is due; nothing unpublished is cleared; the health is up again after an outage on a quiet night; a refused event is logged once a day | `OutboxRelayIT` |
+| How Kafka's answers are read: Kafka down, a kind or an event refused, a missing topic, a record held when others of its wave went; a wave's time limit; a broken producer replaced once, and only that one; closing while sends are pending waits for nothing for ever; the producer's settings | `KafkaEventLogTest`, with Kafka's `MockProducer` and no network |
+| A busy outbox is cleared in the turns that send, before they send, a thousand at a time until none is due; nothing unpublished is cleared; the health is up again after an outage on a quiet night; a refused event is logged once a day | `OutboxRelayIT` |
 | A duplicate is possible and a loss is not: a commit that fails after Kafka confirmed sends again; Kafka down marks nothing and the events go once it is back; a refused event or a missing topic holds back its record or kind and nothing else; the relay reads by ID, not by when the transaction started | `OutboxRelayIT`, over a scratch cell with a stand-in for Kafka that fails on demand |
 | Two copies of the relay on one tenant publish each record in order | `OutboxRelayIT` |
 | One clinic's events never reach another's: through the running core and a real Kafka, each event carries its own tenant, and each tenant's events are published from its own database | `OutboxRelayInTheApplicationIT`, `@WithTwoTenants` |

@@ -28,6 +28,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -428,6 +429,27 @@ internal class OutboxRelayIT {
         assertThat(exists(lateButRecent)).isTrue()
         assertThat(exists(oldWaiting)).isTrue()
         assertThat(publishedOf(listOf(oldWaiting))).isEmpty()
+    }
+
+    @Test
+    fun `the outbox is cleared before the turn sends, so a clearing that fails takes back no event that Kafka confirmed`() {
+        val log = StandInLog()
+        val relay = relay(log, clock = MovableClock(), keep = Duration.ofHours(1))
+        val longPublished = planted(madeAgo = "3 hours", publishedAgo = "2 hours")
+        val waiting = write(clinicA, unique())
+        // What the turn itself sees of the long-published event as its wave goes out: its own delete, not yet committed.
+        val seenAsItSends = CopyOnWriteArrayList<Int>()
+        log.onWave = { tenant ->
+            if (tenant == clinicA) {
+                seenAsItSends += jdbc.sql("select count(*) from outbox_event where id = :id").param("id", longPublished).query { row, _ -> row.getInt(1) }.single()
+            }
+        }
+
+        round(relay)
+
+        assertThat(seenAsItSends).describedAs("the long-published event, as the turn's wave goes out").containsExactly(0)
+        assertThat(publishedOf(listOf(waiting))).hasSize(1)
+        assertThat(exists(longPublished)).isFalse()
     }
 
     @Test

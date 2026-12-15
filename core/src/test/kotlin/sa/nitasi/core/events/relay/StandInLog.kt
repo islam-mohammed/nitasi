@@ -43,8 +43,13 @@ internal class StandInLog : EventLog {
     @Volatile
     var arrived: CountDownLatch? = null
 
+    /** When set, called for each wave as it arrives, on the turn's own thread and inside its transaction. */
+    @Volatile
+    var onWave: ((TenantId) -> Unit)? = null
+
     override fun send(tenant: TenantId, wave: List<OutboxEvent>): List<Sent> {
         waves += tenant to wave
+        onWave?.invoke(tenant)
         arrived?.countDown()
         gate?.await(30, TimeUnit.SECONDS)
         unavailable?.let { why -> return wave.map { Sent.Unavailable(why) } }

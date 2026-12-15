@@ -133,10 +133,10 @@ internal class OutboxRelay(
         val kinds = kindsRefused.filterValues { it.until > now }.keys
         val records = recordsHeld[tenant]?.filterValues { it.until > now }?.keys.orEmpty()
         val events = oldestUnpublished(tenant, kinds, records)
-        if (events.isEmpty()) {
-            clearIfDue(tenant)
-            return Turn.NothingWaiting
-        }
+        // In every turn, as a busy tenant always has something waiting; and before the waves, so that
+        // a clearing that fails rolls back no event that Kafka has confirmed.
+        clearIfDue(tenant)
+        if (events.isEmpty()) return Turn.NothingWaiting
         val started = System.nanoTime()
         val waves = InOrder.send(
             events,
@@ -144,8 +144,6 @@ internal class OutboxRelay(
             marked = { ids -> markPublished(tenant, ids) },
         ) { wave -> log.send(tenant, wave) }
         hold(tenant, waves.refused, now)
-        // A busy tenant always has something waiting: its outbox is cleared in the turns that send, too.
-        clearIfDue(tenant)
         val confirmed = waves.confirmed.toHashSet()
         return Turn.Sent(
             read = events.size,
@@ -227,14 +225,18 @@ internal class OutboxRelay(
 
     /**
      * Deletes the tenant's events published longer ago than the settings keep them, a thousand at a
-     * time, in any turn, waiting or not. After a turn that deleted fewer than a thousand, the tenant
-     * is cleared again an hour later from this copy of the core; after one that deleted a full
-     * thousand, more may be due, so in its next turn. Only an event with a time of publishing is
-     * chosen, and the database refuses to delete any other (tenant migration V7).
+     * time, in any turn, waiting or not, before the turn sends. After a turn that deleted fewer than
+     * a thousand, the tenant is cleared again an hour later from this copy of the core; after one
+     * that deleted a full thousand, more may be due, so in its next turn. A clearing that fails, such
+     * as one that meets the statement limit, fails its turn before anything is sent, and is not tried
+     * again for an hour, so the tenant's events go in the next turn. Only an event with a time of
+     * publishing is chosen, and the database refuses to delete any other (tenant migration V7).
      */
     private fun clearIfDue(tenant: TenantId) {
         val now = clock.instant()
         if (lastCleared[tenant]?.let { Duration.between(it, now) < CLEAR_EVERY } == true) return
+        // Noted before the statement: if it fails, the next turns send without trying it again.
+        lastCleared[tenant] = now
         val deleted = jdbc.sql(
             """
             delete from outbox_event
@@ -252,7 +254,7 @@ internal class OutboxRelay(
             .param("keep", settings.keepPublishedFor.toSeconds().toDouble())
             .param("most", CLEAR_AT_MOST)
             .update()
-        if (deleted < CLEAR_AT_MOST) lastCleared[tenant] = now else lastCleared.remove(tenant)
+        if (deleted == CLEAR_AT_MOST) lastCleared.remove(tenant)
     }
 
     /** Holds back, for [HOLD_FOR], a kind whose topic Kafka refused, or a record whose event Kafka refused. */

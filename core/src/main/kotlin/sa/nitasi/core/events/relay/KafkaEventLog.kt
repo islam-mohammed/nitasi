@@ -308,13 +308,22 @@ internal class KafkaEventLog(
         put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer::class.java.name)
     }
 
-    @Synchronized
+    /**
+     * Closes the producer and the admin client outside the lock. Kafka fails the sends still pending
+     * from the producer's own thread as it closes, and waits for that thread; their failure takes the
+     * lock ([markBroken]), so closing inside it would leave both waiting for ever, and the core would
+     * not stop.
+     */
     override fun close() {
-        closed = true
-        producer?.let { runCatching { it.close(Duration.ofSeconds(5)) } }
-        admin?.let { runCatching { it.close(Duration.ofSeconds(5)) } }
-        producer = null
-        admin = null
+        val (closingProducer, closingAdmin) = synchronized(this) {
+            closed = true
+            val taken = producer to admin
+            producer = null
+            admin = null
+            taken
+        }
+        closingProducer?.let { runCatching { it.close(Duration.ofSeconds(5)) } }
+        closingAdmin?.let { runCatching { it.close(Duration.ofSeconds(5)) } }
     }
 
     companion object {

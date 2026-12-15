@@ -26,6 +26,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /**
  * The relay's Kafka producer and how it reads Kafka's answers (docs/events.md, "When Kafka is
@@ -37,6 +38,9 @@ class KafkaEventLogTest {
 
     private val tenant = TenantId.parse("0196f3a2-7c1e-7d4b-9a10-2b3c4d5e6f70")
     private val settings = EventSettings(kafkaBootstrap = "kafka:19092", kafkaSecurityProtocol = "PLAINTEXT", sendTimeout = Duration.ofSeconds(1))
+
+    /** For a test that answers sends by hand: the longest time a wave may wait, so that an answer the test gives is never late. */
+    private val held = EventSettings(kafkaBootstrap = "kafka:19092", kafkaSecurityProtocol = "PLAINTEXT", sendTimeout = Duration.ofSeconds(20))
     private var made = 0
 
     private fun event(kind: String = "Facility", record: String = "record-${++made}") =
@@ -60,6 +64,20 @@ class KafkaEventLogTest {
         }
     }
 
+    /**
+     * A MockProducer that closes as Kafka's own producer does: its own thread fails the sends still
+     * pending, and closing waits for that thread.
+     */
+    private class ClosingProducer : MockProducer<String, ByteArray>(false, null, StringSerializer(), ByteArraySerializer()) {
+        override fun close(timeout: Duration) {
+            val network = Thread.ofPlatform().daemon().name("stand-in-producer-network-thread").start {
+                while (errorNext(KafkaException("Producer is closed forcefully."))) Unit
+            }
+            network.join()
+            super.close(timeout)
+        }
+    }
+
     /** A MockProducer whose sends are answered only when the test says so; it notes the time it was given to close. */
     private class HeldProducer : MockProducer<String, ByteArray>(false, null, StringSerializer(), ByteArraySerializer()) {
         @Volatile
@@ -74,9 +92,13 @@ class KafkaEventLogTest {
     /** The producers the log made, in order. */
     private val producers = CopyOnWriteArrayList<Producer<String, ByteArray>>()
 
-    private fun logOf(vararg next: Producer<String, ByteArray>, topics: () -> Set<String>? = { setOf("nitasi.facility", "nitasi.department") }): KafkaEventLog {
+    private fun logOf(
+        vararg next: Producer<String, ByteArray>,
+        with: EventSettings = settings,
+        topics: () -> Set<String>? = { setOf("nitasi.facility", "nitasi.department") },
+    ): KafkaEventLog {
         val queue = ArrayDeque(next.toList())
-        return KafkaEventLog(settings, makeProducer = { queue.removeFirst().also { producers += it } }, clusterTopics = topics)
+        return KafkaEventLog(with, makeProducer = { queue.removeFirst().also { producers += it } }, clusterTopics = topics)
     }
 
     /** Runs a send on a thread of its own, for a producer whose answers the test gives while the log waits. */
@@ -137,7 +159,7 @@ class KafkaEventLogTest {
     fun `only the producer that broke is replaced, once - a late failure of the old one does not mark the new one`() {
         val old = HeldProducer()
         val new = AnsweringProducer()
-        val log = logOf(old, new, AnsweringProducer())
+        val log = logOf(old, new, AnsweringProducer(), with = held)
 
         // Two rounds have sends in flight on the old producer.
         val first = log.sendInTheBackground(listOf(event()))
@@ -146,19 +168,19 @@ class KafkaEventLogTest {
 
         // The old producer breaks under the first send; the next wave is given a new producer.
         old.errorNext(KafkaException("the old producer is broken"))
-        assertThat(first.get().single()).isInstanceOf(Sent.Unavailable::class.java)
+        assertThat((first.get().single() as Sent.Unavailable).why).contains("the old producer is broken")
         assertThat(log.send(tenant, listOf(event())).single()).isEqualTo(Sent.Confirmed)
 
         // The second send in flight now fails on the old producer, as its closing makes it.
         old.errorNext(KafkaException("the old producer was closed"))
-        assertThat(second.get().single()).isInstanceOf(Sent.Unavailable::class.java)
+        assertThat((second.get().single() as Sent.Unavailable).why).contains("the old producer was closed")
 
         // The new producer goes on: no third is made.
         assertThat(log.send(tenant, listOf(event())).single()).isEqualTo(Sent.Confirmed)
         assertThat(producers).containsExactly(old, new)
         // Closed with time for the sends of other rounds still in flight on it to end.
         eventually { old.closed() }
-        assertThat(old.closedWithin).isGreaterThanOrEqualTo(settings.sendTimeout)
+        assertThat(old.closedWithin).isGreaterThanOrEqualTo(held.sendTimeout)
     }
 
     @Test
@@ -186,7 +208,7 @@ class KafkaEventLogTest {
     @Test
     fun `an event that Kafka does not take while it takes the others of its wave holds back its own record only`() {
         val producer = HeldProducer()
-        val log = logOf(producer)
+        val log = logOf(producer, with = held)
         val taken = event()
         val refused = event()
 
@@ -199,6 +221,7 @@ class KafkaEventLogTest {
         assertThat(got[0]).isEqualTo(Sent.Confirmed)
         assertThat(got[1]).isInstanceOf(Sent.Refused::class.java)
         assertThat((got[1] as Sent.Refused).wholeKind).isFalse()
+        assertThat((got[1] as Sent.Refused).why).contains("one partition takes no writes")
     }
 
     @Test
@@ -214,6 +237,20 @@ class KafkaEventLogTest {
         assertThat(answers.take(2)).containsOnly(Sent.Confirmed)
         assertThat(answers.drop(2)).containsOnly(Sent.NotTried)
         assertThat(took).isLessThan(settings.sendTimeout.plus(Duration.ofSeconds(1)))
+    }
+
+    @Test
+    fun `the core stops while sends are pending - Kafka fails them from its own thread as it closes, and nothing waits for ever`() {
+        val producer = ClosingProducer()
+        val log = logOf(producer, with = held)
+        val pending = log.sendInTheBackground(listOf(event()))
+        eventually { producer.history().size == 1 }
+
+        val closing = CompletableFuture.runAsync { log.close() }
+
+        assertThat(closing).describedAs("closing the log").succeedsWithin(Duration.ofSeconds(10))
+        assertThat((pending.get(10, TimeUnit.SECONDS).single() as Sent.Unavailable).why).contains("closed forcefully")
+        assertThat(producer.closed()).isTrue()
     }
 
     @Test
