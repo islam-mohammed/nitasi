@@ -54,6 +54,10 @@ dependencies {
     // Flyway alone, without Spring Boot's starter: the running core must never migrate at start.
     // Migrations run in a separate step as the owner role (`migrate`, see sa.nitasi.migrate).
     implementation("org.flywaydb:flyway-core")
+    // Kafka's own client: the producer of the outbox relay (sa.nitasi.core.events.relay,
+    // docs/events.md). Spring Boot sets its version, the same as the local Kafka's. Spring's
+    // wrapper (spring-kafka) is not needed for a producer.
+    implementation("org.apache.kafka:kafka-clients")
     implementation("org.springframework.modulith:spring-modulith-api")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
 
@@ -122,6 +126,10 @@ val localDatabases: Map<String, String> = run {
         "NITASI_TENANT_ORIGIN" to "http://{host}:8080",
         // Stands in for the secrets store, which keeps each tenant's application key.
         "NITASI_SIGN_IN_KEYS_DIR" to generated.resolve("sign-in-keys").path,
+        // The local Kafka (compose.yaml), where the outbox relay publishes (docs/events.md). In the
+        // dev container it is reached by name.
+        "NITASI_KAFKA_BOOTSTRAP" to (System.getenv("NITASI_KAFKA_BOOTSTRAP") ?: "localhost:9092"),
+        "NITASI_KAFKA_SECURITY_PROTOCOL" to "PLAINTEXT",
         "NITASI_TEST_ADMIN_DB_URL" to "jdbc:postgresql://$host:5432/nitasi",
         "NITASI_TEST_ADMIN_DB_USER" to "nitasi",
         "NITASI_TEST_ADMIN_DB_PASSWORD" to password,

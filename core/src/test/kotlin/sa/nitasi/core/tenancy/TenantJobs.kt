@@ -14,7 +14,15 @@ import com.tngtech.archunit.core.domain.JavaClasses
 object TenantJobs {
 
     /** Fully qualified class name to the job it is. */
-    val listed: List<ListedJob> = listOf()
+    val listed: List<ListedJob> = listOf(
+        // P1-07 step 4 (docs/events.md). Keeps in memory, between turns, only event IDs, times and kinds of record,
+        // each keyed by tenant or the same for every tenant; never an event's content.
+        ListedJob(
+            "sa.nitasi.core.events.relay.OutboxRelay",
+            "Publishes the bound tenant's unpublished events from its own outbox to Kafka, under that tenant, and marks " +
+                "each one that Kafka confirmed; deletes its events a week after they were published",
+        ),
+    )
 }
 
 /** One class that implements [TenantJob], and why it may run for every tenant. */

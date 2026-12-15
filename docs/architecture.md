@@ -7,9 +7,10 @@ This page is the short version for anyone working in the code.
 ## Shape
 
 - **A modular monolith core.** One service, eight modules: patients, scheduling, clinical records,
-  orders, pharmacy, laboratory, dental, billing and claims. Two more serve them all: `tenancy`,
-  which keeps customers apart, and `organisation`, which holds each customer's facilities and
-  departments. Module boundaries are enforced by a test.
+  orders, pharmacy, laboratory, dental, billing and claims. Three more serve them all: `tenancy`,
+  which keeps customers apart, `organisation`, which holds each customer's facilities and
+  departments, and `events`, which carries each module's events to Kafka. Module boundaries are
+  enforced by a test.
 - **Five satellite services,** added as they are needed: integration hub, AI gateway, real-time,
   analytics, imaging.
 - **Events as the backbone.** A module writes an event to an outbox table in the same transaction
