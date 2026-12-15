@@ -6,6 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A stand-in for Kafka in the relay's tests: it keeps what it confirmed in the order it arrived,
@@ -57,6 +58,14 @@ internal class StandInLog : EventLog {
                 }
             }
         }
+    }
+
+    /** How many times the relay asked whether the cluster answers. */
+    val asked = AtomicInteger()
+
+    override fun clusterAnswers(): Boolean {
+        asked.incrementAndGet()
+        return unavailable == null
     }
 
     /** The IDs held for [tenant], in the order they arrived. */

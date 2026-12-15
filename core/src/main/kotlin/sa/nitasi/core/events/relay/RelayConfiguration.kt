@@ -12,9 +12,11 @@ import java.time.Duration
 /**
  * The relay's health, shown as `eventRelay` (docs/events.md, "When Kafka is down" and "When Kafka
  * refuses an event"). Readiness and liveness leave it out (application.yaml): patients are served
- * while events wait. Down while Kafka is unavailable, until an event is confirmed again. The details
- * name no tenant: how long the oldest waiting event has waited, how many records are held back, and
- * which kinds Kafka refuses, for the alerts of P1-34.
+ * while events wait. Down while Kafka is unavailable, until an event is confirmed again or, in a
+ * round with nothing to send, the cluster answers. The details name no tenant: how long the oldest
+ * waiting event has waited, how many records are held back, and which kinds Kafka refuses, for the
+ * alerts of P1-34. Spring Boot shows the details only where the health endpoint is set to show
+ * them, and it is not yet; P1-34 decides who may read them.
  */
 internal class EventRelayHealthIndicator(private val relay: OutboxRelay, private val clock: Clock = Clock.systemUTC()) : HealthIndicator {
 

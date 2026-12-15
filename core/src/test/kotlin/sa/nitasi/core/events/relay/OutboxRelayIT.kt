@@ -1,5 +1,9 @@
 package sa.nitasi.core.events.relay
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -9,6 +13,8 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.Timeout
+import org.slf4j.LoggerFactory
+import org.springframework.boot.health.contributor.Status
 import org.springframework.jdbc.core.simple.JdbcClient
 import sa.nitasi.core.asTenant
 import sa.nitasi.core.tenancy.CurrentTenant
@@ -316,6 +322,37 @@ internal class OutboxRelayIT {
     }
 
     @Test
+    fun `an event that Kafka keeps refusing is logged once a day, not at each try`() {
+        val log = StandInLog()
+        val clock = MovableClock()
+        val relay = relay(log, clock = clock)
+        val refused = write(clinicA, unique())
+        log.refuse += refused
+        val logger = LoggerFactory.getLogger(OutboxRelay::class.java) as Logger
+        val logged = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(logged)
+        fun timesLogged() = logged.list.count { it.level == Level.ERROR && it.formattedMessage.contains(refused.toString()) }
+        try {
+            round(relay)
+            assertThat(timesLogged()).isEqualTo(1)
+
+            // Tried again each minute; said again only once a day has passed.
+            repeat(3) {
+                clock.moveOn(Duration.ofMinutes(2))
+                round(relay)
+            }
+            assertThat(log.waves.count { (_, wave) -> wave.any { it.id == refused } }).isEqualTo(4)
+            assertThat(timesLogged()).isEqualTo(1)
+
+            clock.moveOn(Duration.ofDays(1))
+            round(relay)
+            assertThat(timesLogged()).isEqualTo(2)
+        } finally {
+            logger.detachAppender(logged)
+        }
+    }
+
+    @Test
     fun `a kind whose topic Kafka refuses holds back that kind only, for every tenant, until it is tried again`() {
         val log = StandInLog()
         val clock = MovableClock()
@@ -344,27 +381,42 @@ internal class OutboxRelayIT {
 
     // ---- Clearing ----
 
+    /** An event of clinic A made [madeAgo] and published [publishedAgo], written as the owner role: the core writes no time of its own (V7). */
+    private fun planted(madeAgo: String, publishedAgo: String): UUID = cell.shared.asOwner { owner ->
+        owner.asTenant(clinicA.value) {
+            it.queryForObject(
+                "insert into outbox_event (tenant_id, id, aggregate_type, aggregate_id, event_type, payload, published_at) " +
+                    "values (?, uuidv7(?::interval), 'Synthetic', ?, 'Happened', '{}'::jsonb, now() - ?::interval) returning id",
+                UUID::class.java, clinicA.value, "-$madeAgo", unique(), publishedAgo,
+            )!!
+        }
+    }
+
+    private fun exists(id: UUID) = cell.shared.asAdmin { it.queryForObject("select count(*) from outbox_event where id = ?", Int::class.java, id)!! } == 1
+
     @Test
-    fun `nothing is cleared before it is published, and an event published longer ago than kept is cleared, at most once an hour`() {
+    fun `an event is cleared once it was published longer ago than kept, never while it waits however old it is, and at most once an hour`() {
+        val log = StandInLog()
         val clock = MovableClock()
-        val relay = relay(StandInLog(), clock = clock, keep = Duration.ofHours(1))
-        fun planted(madeAgo: String, publishedAgo: String): UUID = cell.shared.asOwner { owner ->
+        val relay = relay(log, clock = clock, keep = Duration.ofHours(1))
+        val longPublished = planted(madeAgo = "3 hours", publishedAgo = "2 hours")
+        val lateButRecent = planted(madeAgo = "3 hours", publishedAgo = "10 minutes")
+        // Made three hours ago and still waiting: Kafka refuses it each time it is tried.
+        val oldWaiting = cell.shared.asOwner { owner ->
             owner.asTenant(clinicA.value) {
                 it.queryForObject(
-                    "insert into outbox_event (tenant_id, id, aggregate_type, aggregate_id, event_type, payload, published_at) " +
-                        "values (?, uuidv7(?::interval), 'Synthetic', ?, 'Happened', '{}'::jsonb, now() - ?::interval) returning id",
-                    UUID::class.java, clinicA.value, "-$madeAgo", unique(), publishedAgo,
+                    "insert into outbox_event (tenant_id, id, aggregate_type, aggregate_id, event_type, payload) " +
+                        "values (?, uuidv7(interval '-3 hours'), 'Synthetic', ?, 'Happened', '{}'::jsonb) returning id",
+                    UUID::class.java, clinicA.value, unique(),
                 )!!
             }
         }
-        fun exists(id: UUID) = cell.shared.asAdmin { it.queryForObject("select count(*) from outbox_event where id = ?", Int::class.java, id)!! } == 1
-
-        val longPublished = planted(madeAgo = "3 hours", publishedAgo = "2 hours")
-        val lateButRecent = planted(madeAgo = "3 hours", publishedAgo = "10 minutes")
+        log.refuse += oldWaiting
 
         round(relay)
         assertThat(exists(longPublished)).isFalse()
         assertThat(exists(lateButRecent)).describedAs("published 10 minutes ago, though made 3 hours ago").isTrue()
+        assertThat(exists(oldWaiting)).describedAs("waiting, though made 3 hours ago").isTrue()
 
         // Not again within the hour.
         val nextOne = planted(madeAgo = "3 hours", publishedAgo = "2 hours")
@@ -374,5 +426,74 @@ internal class OutboxRelayIT {
         round(relay)
         assertThat(exists(nextOne)).isFalse()
         assertThat(exists(lateButRecent)).isTrue()
+        assertThat(exists(oldWaiting)).isTrue()
+        assertThat(publishedOf(listOf(oldWaiting))).isEmpty()
+    }
+
+    @Test
+    fun `a busy outbox is cleared in the turns that send, and after a full thousand again in the next turn`() {
+        val clock = MovableClock()
+        val relay = relay(StandInLog(), clock = clock, keep = Duration.ofHours(1))
+        val bulk = unique()
+        cell.shared.asOwner { owner ->
+            owner.asTenant(clinicA.value) {
+                it.update(
+                    "insert into outbox_event (tenant_id, id, aggregate_type, aggregate_id, event_type, payload, published_at) " +
+                        "select ?, uuidv7(interval '-3 hours'), 'Synthetic', ? || '-' || g, 'Happened', '{}'::jsonb, now() - interval '2 hours' " +
+                        "from generate_series(1, 1500) g",
+                    clinicA.value, bulk,
+                )
+            }
+        }
+        fun left() = cell.shared.asAdmin { it.queryForObject("select count(*) from outbox_event where aggregate_id like ?", Int::class.java, "$bulk-%")!! }
+
+        // The clinic has something to send in each round, as a busy one always has.
+        val first = write(clinicA, unique())
+        round(relay)
+        assertThat(publishedOf(listOf(first))).hasSize(1)
+        assertThat(left()).describedAs("left after the first turn, which sent an event").isEqualTo(500)
+
+        val second = write(clinicA, unique())
+        round(relay)
+        assertThat(publishedOf(listOf(second))).hasSize(1)
+        assertThat(left()).describedAs("left after the next turn, at the same time").isZero()
+    }
+
+    // ---- Health ----
+
+    @Test
+    fun `after an outage, a round with nothing to send asks the cluster, at most every ten seconds, and the health is up once it answers`() {
+        val log = StandInLog()
+        val clock = MovableClock()
+        val relay = relay(log, clock = clock)
+        val health = EventRelayHealthIndicator(relay, clock)
+        val waiting = write(clinicA, unique())
+        log.unavailable = "a synthetic outage"
+        round(relay)
+        assertThat(health.health().status).isEqualTo(Status.DOWN)
+
+        // Another copy of the core sends the event: this copy has nothing left to send, and so learns nothing by sending.
+        drain(relay(StandInLog()))
+        assertThat(publishedOf(listOf(waiting))).hasSize(1)
+
+        // A quiet round asks once, and the cluster does not answer.
+        clock.moveOn(Duration.ofSeconds(11))
+        val askedBefore = log.asked.get()
+        round(relay)
+        assertThat(log.asked.get()).isEqualTo(askedBefore + 1)
+        assertThat(health.health().status).isEqualTo(Status.DOWN)
+
+        // Kafka is back; within ten seconds of asking, this copy does not ask again.
+        log.unavailable = null
+        clock.moveOn(Duration.ofSeconds(5))
+        round(relay)
+        assertThat(log.asked.get()).isEqualTo(askedBefore + 1)
+        assertThat(health.health().status).isEqualTo(Status.DOWN)
+
+        clock.moveOn(Duration.ofSeconds(6))
+        round(relay)
+        assertThat(log.asked.get()).isEqualTo(askedBefore + 2)
+        assertThat(health.health().status).isEqualTo(Status.UP)
+        assertThat(relay.status.kafkaUnavailableSince).isNull()
     }
 }

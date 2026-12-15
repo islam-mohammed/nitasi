@@ -36,6 +36,9 @@ internal interface EventLog : AutoCloseable {
      */
     fun send(tenant: TenantId, wave: List<OutboxEvent>): List<Sent>
 
+    /** Whether the cluster answers now, asked with no event to send. */
+    fun clusterAnswers(): Boolean
+
     override fun close() {}
 }
 
@@ -80,34 +83,56 @@ internal object Topics {
  * The relay's Kafka producer, made when it is first needed, so that the core starts and serves
  * patients while Kafka cannot be reached, and made again when it breaks.
  *
- * Its settings are fixed here (docs/events.md, "Settings"): every replica that must hold an event
- * confirms it (`acks=all`); the producer is idempotent, so a send that it repeats by itself is
- * written once; at most five requests are in flight, which Kafka keeps in order for an idempotent
- * producer; no compression.
+ * Its settings are fixed here ([producerProperties], docs/events.md, "Settings"): every replica
+ * that must hold an event confirms it (`acks=all`); the producer is idempotent, so a send that it
+ * repeats by itself is written once; at most five requests are in flight, which Kafka keeps in order
+ * for an idempotent producer; no compression.
  *
- * **Unavailable means the cluster does not answer.** A send that is not confirmed in time is not
- * enough: with topics made by the platform, a send to a kind whose topic does not exist waits and
- * fails in just the same way. So the log then asks the cluster for its topics. If the cluster does
- * not answer, Kafka is unavailable. If it answers and the topic is not there, only that kind is
- * refused, and every other kind goes on.
+ * - **A wave has a time limit from its first send.** No send starts after [EventSettings.sendTimeout],
+ *   and the answers are waited for at most a moment longer, so a turn never sits idle in its
+ *   transaction past the database's limit, however long each send waits for room in the producer.
+ * - **An unanswered send is not enough to call Kafka unavailable.** With topics made by the
+ *   platform, a send to a kind whose topic does not exist waits and fails in just the same way, and
+ *   one partition that takes no writes fails its sends while the rest of the cluster takes theirs.
+ *   So when sends go unanswered the log asks the cluster for its topics. If the topic is not there,
+ *   only that kind is refused. If Kafka took other events of the same wave, only the record of the
+ *   one it did not take is held back. Otherwise Kafka is unavailable, whether the cluster answers
+ *   or not.
+ * - **A broken producer is made again, once.** The log remembers which producer broke; only that one
+ *   is replaced, and it is closed with time for its sends in flight to end. A failure that comes
+ *   later from the old producer does not mark the new one.
+ *
+ * [makeProducer] and [clusterTopics] are Kafka's own in the core; the tests give Kafka's
+ * `MockProducer` and a stand-in for the cluster's answer.
  */
-internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
+internal class KafkaEventLog(
+    private val settings: EventSettings,
+    private val makeProducer: (Properties) -> Producer<String, ByteArray> = { KafkaProducer(it) },
+    clusterTopics: (() -> Set<String>?)? = null,
+) : EventLog {
 
     private val made = AtomicInteger()
 
+    /** The topics the cluster lists, or null if it does not answer. */
+    private val clusterTopics: () -> Set<String>? = clusterTopics ?: ::topicsFromTheAdmin
+
     @Volatile
     private var producer: Producer<String, ByteArray>? = null
+
+    /** The producer that broke, if one did: only that one is replaced. */
+    @Volatile
+    private var broken: Producer<String, ByteArray>? = null
 
     @Volatile
     private var admin: Admin? = null
 
     @Volatile
-    private var broken = false
-
-    @Volatile
     private var closed = false
 
     override fun send(tenant: TenantId, wave: List<OutboxEvent>): List<Sent> {
+        val began = System.nanoTime()
+        val sendUntil = began + settings.sendTimeout.toNanos()
+        val waitUntil = sendUntil + MARGIN.toNanos()
         val producer = try {
             producer()
         } catch (e: Exception) {
@@ -117,6 +142,11 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
         val answers = wave.map { CompletableFuture<Sent>() }
         val tried = BooleanArray(wave.size)
         for ((i, event) in wave.withIndex()) {
+            // The wave's time is up: the rest wait for the next turn.
+            if (System.nanoTime() >= sendUntil) {
+                for (j in i until wave.size) answers[j].complete(Sent.NotTried)
+                break
+            }
             tried[i] = true
             val topic = Topics.of(event.aggregateType)
             if (topic == null) {
@@ -128,9 +158,9 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
                 Topics.headers(tenant, event).map { (name, value) -> RecordHeader(name, value.toByteArray(Charsets.UTF_8)) },
             )
             try {
-                producer.send(record) { _, failure -> answers[i].complete(if (failure == null) Sent.Confirmed else answer(failure)) }
+                producer.send(record) { _, failure -> answers[i].complete(if (failure == null) Sent.Confirmed else answer(failure, producer)) }
             } catch (e: Exception) {
-                answers[i].complete(answer(e))
+                answers[i].complete(answer(e, producer))
             }
             // No answer for this one: each of the rest would wait as long again.
             val now = answers[i].getNow(null)
@@ -139,10 +169,9 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
                 break
             }
         }
-        val deadline = System.nanoTime() + settings.sendTimeout.toNanos() + MARGIN.toNanos()
         val got = answers.map { answer ->
             try {
-                answer.get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+                answer.get((waitUntil - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
             } catch (_: TimeoutException) {
                 Sent.Unavailable("Kafka did not confirm within ${settings.sendTimeout.toSeconds()} seconds")
             } catch (_: InterruptedException) {
@@ -150,25 +179,18 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
                 Sent.Unavailable("the relay was interrupted while it waited for Kafka")
             }
         }
-        return if (got.none { it is Sent.Unavailable }) got else askTheCluster(wave, got, tried)
+        if (got.none { it is Sent.Unavailable }) return got
+        return heldIfOthersWentThrough(askTheCluster(wave, got, tried), tried)
     }
 
     /**
      * Some sends went unanswered. If the cluster does not answer either, every one of them stays
      * unavailable. If it answers: an event whose kind has no topic is refused for its kind; one that
      * was not sent waits for the next turn; one that was sent and went unanswered stays unavailable,
-     * because its topic is there and Kafka still did not hold it.
+     * unless [heldIfOthersWentThrough] finds that Kafka took other events of the wave.
      */
     private fun askTheCluster(wave: List<OutboxEvent>, got: List<Sent>, tried: BooleanArray): List<Sent> {
-        val topics = try {
-            admin().listTopics(ListTopicsOptions().timeoutMs(ASK_FOR.toMillis().toInt())).names()
-                .get(ASK_FOR.toMillis() + MARGIN.toMillis(), TimeUnit.MILLISECONDS)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return got
-        } catch (_: Exception) {
-            return got
-        }
+        val topics = clusterTopics() ?: return got
         return got.mapIndexed { i, answer ->
             val topic = Topics.of(wave[i].aggregateType)
             when {
@@ -180,8 +202,37 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
         }
     }
 
-    /** What a failure means for the relay. A failure of the client itself breaks the producer, and a new one is made. */
-    private fun answer(failure: Throwable): Sent {
+    /**
+     * Kafka took other events of this wave, so it is there: an event that it did not take met its own
+     * partition's trouble, not Kafka's. Its record is held back, and every other record goes on.
+     */
+    private fun heldIfOthersWentThrough(got: List<Sent>, tried: BooleanArray): List<Sent> {
+        if (got.none { it === Sent.Confirmed }) return got
+        return got.mapIndexed { i, answer ->
+            if (answer is Sent.Unavailable && tried[i]) Sent.Refused("Kafka took other events of its wave and not this one: ${answer.why}") else answer
+        }
+    }
+
+    override fun clusterAnswers(): Boolean = clusterTopics() != null
+
+    /** The topics the cluster lists, from Kafka's admin client, or null if it does not answer in time. */
+    private fun topicsFromTheAdmin(): Set<String>? =
+        try {
+            admin().listTopics(ListTopicsOptions().timeoutMs(ASK_FOR.toMillis().toInt())).names()
+                .get(ASK_FOR.toMillis() + MARGIN.toMillis(), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: Exception) {
+            null
+        }
+
+    /**
+     * What a failure means for the relay. A failure of [from], the producer itself, marks that one
+     * producer broken, and a new one is made; one that comes from a producer already replaced marks
+     * nothing.
+     */
+    private fun answer(failure: Throwable, from: Producer<String, ByteArray>): Sent {
         val why = brief(failure)
         return when (failure) {
             // This kind may not be written; the others may go on.
@@ -191,28 +242,36 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
             is AuthenticationException, is AuthorizationException -> Sent.Unavailable(why)
             // The producer's own state, not the event's.
             is OutOfOrderSequenceException, is UnknownProducerIdException, is InvalidProducerEpochException, is ProducerFencedException -> {
-                broken = true
+                markBroken(from)
                 Sent.Unavailable(why)
             }
             // The event itself, such as one too large.
             is ApiException -> Sent.Refused(why)
             // The client itself: closed, in a state it cannot leave, interrupted.
             else -> {
-                broken = true
+                markBroken(from)
                 Sent.Unavailable(why)
             }
         }
     }
 
     @Synchronized
+    private fun markBroken(from: Producer<String, ByteArray>) {
+        if (from === producer) broken = from
+    }
+
+    @Synchronized
     private fun producer(): Producer<String, ByteArray> {
         check(!closed) { "The relay's producer is closed" }
         val current = producer
-        if (current != null && !broken) return current
-        if (current != null) runCatching { current.close(Duration.ZERO) }
-        producer = null
-        broken = false
-        return KafkaProducer<String, ByteArray>(producerProperties(made.incrementAndGet())).also { producer = it }
+        if (current != null && current !== broken) return current
+        val fresh = makeProducer(producerProperties(made.incrementAndGet()))
+        producer = fresh
+        broken = null
+        // Time for the sends in flight of other rounds to end; theirs fail as they would anyway, and
+        // their failure, from the old producer, marks nothing.
+        if (current != null) Thread.ofVirtual().name("nitasi-relay-producer-close").start { runCatching { current.close(settings.sendTimeout.plus(MARGIN)) } }
+        return fresh
     }
 
     @Synchronized
@@ -229,7 +288,8 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
         ).also { admin = it }
     }
 
-    private fun producerProperties(number: Int) = Properties().apply {
+    /** The producer's settings, fixed here; [number] tells one producer of this copy from the next. KafkaEventLogTest holds them. */
+    internal fun producerProperties(number: Int) = Properties().apply {
         put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, settings.kafkaBootstrap)
         put("security.protocol", settings.kafkaSecurityProtocol)
         put(ProducerConfig.CLIENT_ID_CONFIG, "nitasi-core-relay-$number")
@@ -242,7 +302,7 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
         // Kafka requires the whole time for a send to cover one request and the wait before it.
         put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, timeout.toString())
         put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, (timeout / 2).toString())
-        // How long a send may wait for Kafka to say where a topic is.
+        // How long a send may wait for Kafka to say where a topic is, or for room in the producer.
         put(ProducerConfig.MAX_BLOCK_MS_CONFIG, timeout.toString())
         put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer::class.java.name)
         put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer::class.java.name)
@@ -257,7 +317,7 @@ internal class KafkaEventLog(private val settings: EventSettings) : EventLog {
         admin = null
     }
 
-    private companion object {
+    companion object {
         /** Beyond Kafka's own limit, the time the relay waits for an answer that is on its way. */
         val MARGIN: Duration = Duration.ofSeconds(2)
 

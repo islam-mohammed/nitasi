@@ -42,6 +42,16 @@ dependencyManagement {
     imports {
         mavenBom("org.springframework.modulith:spring-modulith-bom:2.2.0")
     }
+    dependencies {
+        // kafka-clients 4.4.0 brings snappy-java 1.1.10.7 and lz4-java 1.11.2 (at.yawk.lz4, the
+        // maintained copy of org.lz4), which have known vulnerabilities: GHSA-gwq9-9ffj-mvrv,
+        // GHSA-q233-g92q-qxp6 and GHSA-xqrx-qh46-34m7 in snappy-java, fixed in 1.1.10.9;
+        // GHSA-mcr4-qmvw-px4g, GHSA-gm45-99xc-r7wv and GHSA-343h-94h5-c4wr in lz4-java, fixed in
+        // 1.11.4 (osv.dev). The relay compresses nothing, but both are on the class path, and the
+        // dependency and image scans refuse them. Remove these once kafka-clients brings the fixed ones.
+        dependency("org.xerial.snappy:snappy-java:1.1.10.9")
+        dependency("at.yawk.lz4:lz4-java:1.11.4")
+    }
 }
 
 dependencies {

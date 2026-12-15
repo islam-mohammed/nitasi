@@ -85,7 +85,9 @@ internal class OutboxRelay(
 
     private val waitingSince = ConcurrentHashMap<TenantId, Instant>()
     private val lastCleared = ConcurrentHashMap<TenantId, Instant>()
-    private val refusalsLogged: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
+
+    /** When each refused event was last logged; forgotten after a day, so it is said again once a day and the memory stays small. */
+    private val refusalsLoggedAt = ConcurrentHashMap<UUID, Instant>()
     private val kindsLoggedAt = ConcurrentHashMap<String, Instant>()
     private val failuresLogged = ConcurrentHashMap<TenantId, String>()
     private val published = AtomicLong()
@@ -98,6 +100,10 @@ internal class OutboxRelay(
 
     @Volatile
     private var lastRoundAt: Instant? = null
+
+    /** When this copy last asked the cluster, with nothing to send, whether Kafka is back. */
+    @Volatile
+    private var lastAskedAt: Instant? = null
 
     val status: RelayStatus
         get() {
@@ -112,6 +118,7 @@ internal class OutboxRelay(
         val now = clock.instant()
         kindsRefused.values.removeIf { it.until <= now }
         recordsHeld.values.forEach { records -> records.values.removeIf { it.until <= now } }
+        refusalsLoggedAt.values.removeIf { Duration.between(it, now) >= Duration.ofDays(1) }
     }
 
     /**
@@ -137,6 +144,8 @@ internal class OutboxRelay(
             marked = { ids -> markPublished(tenant, ids) },
         ) { wave -> log.send(tenant, wave) }
         hold(tenant, waves.refused, now)
+        // A busy tenant always has something waiting: its outbox is cleared in the turns that send, too.
+        clearIfDue(tenant)
         val confirmed = waves.confirmed.toHashSet()
         return Turn.Sent(
             read = events.size,
@@ -218,13 +227,15 @@ internal class OutboxRelay(
 
     /**
      * Deletes the tenant's events published longer ago than the settings keep them, a thousand at a
-     * time, at most once an hour for each tenant from this copy of the core. Only an event with a time
-     * of publishing is chosen, and the database refuses to delete any other (tenant migration V7).
+     * time, in any turn, waiting or not. After a turn that deleted fewer than a thousand, the tenant
+     * is cleared again an hour later from this copy of the core; after one that deleted a full
+     * thousand, more may be due, so in its next turn. Only an event with a time of publishing is
+     * chosen, and the database refuses to delete any other (tenant migration V7).
      */
     private fun clearIfDue(tenant: TenantId) {
         val now = clock.instant()
         if (lastCleared[tenant]?.let { Duration.between(it, now) < CLEAR_EVERY } == true) return
-        jdbc.sql(
+        val deleted = jdbc.sql(
             """
             delete from outbox_event
              where tenant_id = :tenant
@@ -241,7 +252,7 @@ internal class OutboxRelay(
             .param("keep", settings.keepPublishedFor.toSeconds().toDouble())
             .param("most", CLEAR_AT_MOST)
             .update()
-        lastCleared[tenant] = now
+        if (deleted < CLEAR_AT_MOST) lastCleared[tenant] = now else lastCleared.remove(tenant)
     }
 
     /** Holds back, for [HOLD_FOR], a kind whose topic Kafka refused, or a record whose event Kafka refused. */
@@ -261,7 +272,7 @@ internal class OutboxRelay(
                 }
             } else {
                 recordsHeld.computeIfAbsent(tenant) { ConcurrentHashMap() }[event.record] = held
-                if (refusalsLogged.add(event.id)) {
+                if (refusalsLoggedAt.putIfAbsent(event.id, now) == null) {
                     logger.error(
                         "Kafka refuses the {} of tenant {}: {}. It stays in the outbox, and the later events of its record wait " +
                             "behind it; it is tried again each minute. An operator must act (docs/events.md, \"When Kafka refuses an event\").",
@@ -305,6 +316,7 @@ internal class OutboxRelay(
         }
         published.addAndGet(sent.toLong())
         noteKafka(unavailable, sent)
+        if (unavailable == null && sent == 0) askWhetherKafkaIsBack()
         lastRoundAt = clock.instant()
         return when {
             unavailable != null -> minOf(maxOf(lastPause.multipliedBy(2), Duration.ofSeconds(1)), LONGEST_BACKOFF)
@@ -334,6 +346,27 @@ internal class OutboxRelay(
         }
     }
 
+    /**
+     * After Kafka was unavailable, a round with nothing to send learns nothing about it, so on a quiet
+     * night the health would stay down while Kafka is well. Such a round asks the cluster instead, at
+     * most once every [ASK_EVERY] from this copy of the core.
+     */
+    private fun askWhetherKafkaIsBack() {
+        if (kafkaUnavailableSince == null) return
+        val now = clock.instant()
+        synchronized(this) {
+            if (lastAskedAt?.let { Duration.between(it, now) < ASK_EVERY } == true) return
+            lastAskedAt = now
+        }
+        if (!log.clusterAnswers()) return
+        synchronized(this) {
+            val since = kafkaUnavailableSince ?: return
+            kafkaUnavailableSince = null
+            kafkaProblem = null
+            logger.info("Kafka answers the outbox relay again, after it was unavailable since {}", since)
+        }
+    }
+
     private fun logFailure(tenant: TenantId, failure: Throwable) {
         val message = "${failure.javaClass.simpleName}: ${failure.message?.lineSequence()?.firstOrNull().orEmpty()}"
         if (failuresLogged.put(tenant, message) != message) {
@@ -356,6 +389,9 @@ internal class OutboxRelay(
 
         val LONGEST_BACKOFF: Duration = Duration.ofMinutes(1)
         val CLEAR_EVERY: Duration = Duration.ofHours(1)
+
+        /** How often, at most, a quiet copy asks the cluster whether Kafka is back. */
+        val ASK_EVERY: Duration = Duration.ofSeconds(10)
         const val CLEAR_AT_MOST = 1000
 
         /** The lowest version 7 UUID of [moment]'s millisecond: every ID made before it is lower. */
