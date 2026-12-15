@@ -248,11 +248,14 @@ internal class OutboxRelayIT {
         val relay = relay(log)
         val written = listOf(clinicA, clinicB, hospital).associateWith { write(it, unique()) }
         log.unavailable = "a synthetic outage"
-        val clinics = listOf(clinicA, clinicB)
-        /** One round of the clinics' shared database, as its schedule runs it after [lastPause]; returns its turns and its next pause. */
+        /**
+         * One round of each database, as the schedules run them; returns the turns of the clinics' shared
+         * database, and the pause its schedule would take after [lastPause]. The tenants of each round
+         * come from the catalogue: no test names them.
+         */
         fun roundOfTheClinics(lastPause: Duration): Pair<List<TenantTurn<Turn>>, Duration> {
             relay.beforeRound()
-            val turns = runner.roundOf(relay, clinics)
+            val turns = runner.roundOfEachDatabase(relay).getValue(cell.sharedId)
             return turns to relay.afterRound(turns, lastPause)
         }
 

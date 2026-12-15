@@ -33,7 +33,7 @@ internal class EventSettings(
         require(relayBatch in 1..1000) { "nitasi.events.relay-batch must be between 1 and 1000" }
         // The last wave of a turn must end well inside the time a transaction may sit idle (OutboxRelay.IDLE_LIMIT).
         require(sendTimeout >= Duration.ofSeconds(1) && sendTimeout <= Duration.ofSeconds(20)) { "nitasi.events.send-timeout must be between 1 and 20 seconds" }
-        require(keepPublishedFor >= Duration.ofHours(1)) { "nitasi.events.keep-published-for must be at least an hour" }
+        require(keepPublishedFor >= SHORTEST_KEEP) { "nitasi.events.keep-published-for must be at least ${SHORTEST_KEEP.toHours()} hour(s)" }
     }
 
     override fun toString() = "EventSettings(kafka=$kafkaBootstrap, protocol=$kafkaSecurityProtocol)"
@@ -41,5 +41,12 @@ internal class EventSettings(
     companion object {
         /** SASL comes with the secrets store (P1-30). The modes without encryption are for a developer machine and the pipeline. */
         val PROTOCOLS = listOf("SSL", "PLAINTEXT")
+
+        /**
+         * The least the relay keeps a published event. It moves together with the hour in the trigger
+         * of tenant migration V7, which refuses deleting an event published less than that ago: kept
+         * for less, the relay's clearing would be refused. EventSettingsTest fails when they differ.
+         */
+        val SHORTEST_KEEP: Duration = Duration.ofHours(1)
     }
 }

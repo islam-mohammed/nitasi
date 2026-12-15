@@ -403,7 +403,9 @@ one copy at a time, which is what the order needs.
   never a payload.
 - **What it keeps between turns,** for every tenant in one object: the kinds refused, and for each
   tenant the records held, since when its oldest waiting event waits, and when its outbox was last
-  cleared. IDs, kinds and times only.
+  cleared. IDs, kinds and times only. The rounds of different databases call it at once, so all of it
+  is in concurrent maps, atomic counters and volatile fields, and the line that says Kafka is down or
+  back is written by one thread at a time.
 - **Settings.** `NITASI_KAFKA_BOOTSTRAP` (no default) and `NITASI_KAFKA_SECURITY_PROTOCOL`
   (`SSL` by default) in `application.yaml`; the local profile and `-Plocal` give `localhost:9092`
   and `PLAINTEXT`. Kafka's client logs at `warn`, and its connection warnings, which repeat each
