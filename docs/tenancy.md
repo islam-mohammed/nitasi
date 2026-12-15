@@ -549,8 +549,9 @@ catalogue is back: a hospital that keeps working matters more than a suspension 
   many departments of a kind as it needs, such as registration and billing under administration.
 - The department and its kind describe the hospital as it is run. They are not what a claim
   says, and nothing derives claim codes from them (the clinical advisor's advice, 1 December 2026).
-  A claim's encounter class (NPHIES: outpatient, emergency, short stay, inpatient) comes from the
-  encounter, since a day-care patient who stays overnight is claimed as an inpatient. A payer's
+  A claim's encounter class (outpatient, emergency, day case, inpatient, home care or virtual;
+  [glossary.md](glossary.md)) comes from the encounter, since a day-care patient who stays
+  overnight is claimed as an inpatient. A payer's
   department or service code comes from a mapping that billing and claims keep for each
   department, per payer portal, with the codes supplied by the country pack (P1-13, P3-02, P3-10,
   P7-06). A hospital can then split, merge or rename departments without breaking a claim, and a

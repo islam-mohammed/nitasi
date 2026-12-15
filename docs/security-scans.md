@@ -62,6 +62,11 @@ installed at a customer's site.
   ([supported versions](https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/)).
   A Kotlin update past that is likely to fail `Code analysis (java-kotlin)`. Wait for CodeQL;
   do not remove the check.
+- **The Kotlin compile of `Code analysis (java-kotlin)` needs more than Gradle's default memory.**
+  CodeQL needs Kotlin compiled inside Gradle's own process, which ran on the default heap of
+  512 MiB and was stopped for it about one run in six. `core/gradle.properties` states a heap of
+  2 GiB and a metaspace of 512 MiB, with the measurement beside them. If the check fails with
+  "garbage collector is thrashing" again, read that comment before running the job again.
 - **gitleaks gets security fixes only.** Its author has moved to
   [Betterleaks](https://github.com/betterleaks/betterleaks), so gitleaks will not learn new kinds
   of token. GitHub's own secret scanning and push protection, which are on, cover the large
