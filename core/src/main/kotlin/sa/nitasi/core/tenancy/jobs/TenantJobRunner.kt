@@ -32,7 +32,10 @@ import java.util.concurrent.atomic.AtomicReference
  *   after another, with the pause that the job asks for. A database that is slow, or stops
  *   answering, delays only its own rounds.
  * - **Tenants come from the catalogue** ([catalogue], the core's latest reading, read again for each
- *   round), and only those listed as active. A job names no tenant.
+ *   round), and only those listed as active. A job names no tenant, and no other code can: outside
+ *   the tests only [JobsConfiguration] makes a runner, from the routing's own catalogue, and Spring
+ *   starts it at once; no method that code outside the runner may call takes a tenant or a
+ *   collection. A build rule in TenantJobRunnerTest holds both.
  * - **One transaction for each turn,** with the tenant bound for that transaction only, on a thread
  *   started for that turn, so that nothing a turn leaves in a thread-local reaches the next tenant.
  * - **The tenants of one database one after another,** in a new random order each round: a job holds
@@ -140,8 +143,8 @@ internal class TenantJobRunner(
 
     /**
      * One round of [job] over the active tenants of [database], which it reads from the catalogue
-     * itself: no caller names a tenant (TenantJobRunnerTest reads the runner's methods to keep it
-     * so). Each tenant's turn in turn, in a new random order. Refuses while a tenant is bound: the
+     * itself: no caller names a tenant (TenantJobRunnerTest reads the compiled core to keep it so).
+     * Each tenant's turn in turn, in a new random order. Refuses while a tenant is bound: the
      * turns run on threads of their own, which start with no binding, so the binder itself could not
      * refuse a round asked for from inside a request.
      */
@@ -178,7 +181,8 @@ internal class TenantJobRunner(
      * One round of [job] for each database, side by side, and waits for all of them: for the tests,
      * which look at one round at a time. The tenants come from the catalogue, as for a schedule.
      * Refused once the runner has started, so that a job never has two rounds of one database at
-     * once: the running core uses the schedules alone.
+     * once. In the core only [JobsConfiguration] makes a runner, and Spring starts it at once, so no
+     * code there can call this before the start: only the tests, with a runner of their own.
      */
     internal fun <T> roundOfEachDatabase(job: TenantJob<T>): Map<UUID, List<TenantTurn<T>>> {
         check(!started) { "A round by hand is for the tests, before the runner starts its schedules" }

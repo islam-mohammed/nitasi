@@ -4,8 +4,10 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import com.tngtech.archunit.core.domain.JavaConstructor
 import com.tngtech.archunit.core.domain.JavaModifier
 import com.tngtech.archunit.core.importer.ClassFileImporter
+import com.tngtech.archunit.core.importer.ImportOption
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
@@ -129,6 +131,33 @@ class TenantJobRunnerTest {
             }
         }
         assertThat(namesTenants.map { it.fullName }).describedAs("methods through which a caller could name the tenants of a round").isEmpty()
+    }
+
+    @Test
+    fun `the runner is made only by Spring, with the catalogue the core reads - no code makes one of its own`() {
+        // The tenants of a round come from the catalogue that the runner was made with. So, outside the
+        // tests, only JobsConfiguration makes a runner, from the routing's own catalogue, and Spring
+        // starts it at once: no code can make one with a catalogue of its own, and run a round by hand
+        // before it starts. Read from the compiled core.
+        val core = ClassFileImporter().withImportOption(ImportOption.DoNotIncludeTests()).importPackages("sa.nitasi")
+        val runner = core.get(TenantJobRunner::class.java)
+        val configuration = core.get(JobsConfiguration::class.java)
+
+        val makers = (runner.constructorCallsToSelf + runner.constructorReferencesToSelf)
+            // The runner's constructor for default arguments calls its main one.
+            .filterNot { it.originOwner == runner && it.origin is JavaConstructor }
+            .map { it.originOwner.name }
+            .toSet()
+        assertThat(makers).describedAs("classes in the core that make a TenantJobRunner").containsExactly(configuration.name)
+
+        // No code calls the configuration's bean method, or makes a configuration: Spring does both.
+        val beanMethod = configuration.methods.single { it.name == "tenantJobRunner" }
+        assertThat(beanMethod.accessesToSelf).describedAs("calls of JobsConfiguration.tenantJobRunner in the core").isEmpty()
+        assertThat(configuration.constructorCallsToSelf + configuration.constructorReferencesToSelf).describedAs("code that makes a JobsConfiguration").isEmpty()
+
+        // No subclass can take the runner's place, and its catalogue cannot be changed once it is made.
+        assertThat(runner.modifiers).contains(JavaModifier.FINAL)
+        assertThat(runner.getField("catalogue").modifiers).contains(JavaModifier.PRIVATE, JavaModifier.FINAL)
     }
 
     @Test

@@ -153,17 +153,29 @@ The runner is `TenantJobRunner` in `tenancy.jobs`, listed in `TenantBindingPlace
 `SCHEDULED_JOB_RUNNER`. It finds the jobs among the core's beans when it starts, and none is
 required. For each job a watcher looks at the catalogue once a second and starts a schedule, a
 virtual thread, for each database with active tenants that has none; a schedule ends when its
-database has no active tenant left. A round reads its database's active tenants from the catalogue
-itself, and no method that code outside the runner may call takes a tenant or a collection, so no
-caller can name the tenants of a round; `TenantJobRunnerTest` reads the compiled runner to keep it
-so. The tests run a round of each database by hand (`roundOfEachDatabase`), which the runner refuses
-once it has started its schedules, so a job never has two rounds of one database at once. The list
-of jobs is `TenantJobs`, empty until the relay (step 4), and `TenantJobsRuleTest` names any class in
-the core that implements `TenantJob` and is not listed, proven on planted jobs written as a class,
-an object, an object inside a function and a subclass. `TenantJobRunnerTest` shows the rules of the
-runner without a database, the schedules included; `TenantJobRunnerIT` shows a turn's binding,
-transaction and rows over a scratch cell, a database that cannot be reached, and one that stops
-answering while the others go on.
+database has no active tenant left.
+
+The tenants of every round come from the catalogue that the core reads, and a build rule in
+`TenantJobRunnerTest`, which reads the compiled core, holds each way round it:
+
+- outside the tests, only `JobsConfiguration` makes a runner, from the routing's own catalogue; no
+  code calls its bean method or makes a configuration, which Spring does; the runner is final, so no
+  subclass can take its place, and its catalogue is a private, final field;
+- a round reads its database's active tenants from that catalogue itself, and no method that code
+  outside the runner may call takes a tenant or a collection of anything.
+
+The tests run a round of each database by hand (`roundOfEachDatabase`), with a runner of their own.
+The runner refuses it once it has started its schedules, so a job never has two rounds of one
+database at once; and since in the core only Spring makes a runner, and starts it at once, no code
+there can call it. Reflection, which no build rule can see, is left to review, as for the places that
+bind.
+
+The list of jobs is `TenantJobs`, empty until the relay (step 4), and `TenantJobsRuleTest` names
+any class in the core that implements `TenantJob` and is not listed, proven on planted jobs written
+as a class, an object, an object inside a function and a subclass. `TenantJobRunnerTest` shows the
+rules of the runner without a database, the schedules included; `TenantJobRunnerIT` shows a turn's
+binding, transaction and rows over a scratch cell, a database that cannot be reached, and one that
+stops answering while the others go on.
 
 ## One tenant's turn
 
