@@ -4,7 +4,8 @@ Nitasi (نِطاسي, classical Arabic for a master physician) is a hospital inf
 Arab healthcare markets. It launches in Saudi Arabia, for private mid-size hospitals and clinics.
 
 The design is described in the architecture document, summarised in
-[docs/architecture.md](docs/architecture.md).
+[docs/architecture.md](docs/architecture.md). The name Nitasi uses for each thing in a clinic or a
+hospital is in [docs/glossary.md](docs/glossary.md).
 
 ## What is in this repository
 
