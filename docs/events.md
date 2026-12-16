@@ -1,6 +1,7 @@
 # Events: the outbox relay
 
-**Status: design, 14 December 2026. Task P1-07. Not built yet.**
+**Status: design, 14 December 2026. Task P1-07. Built in steps 2 to 4; each section says what was
+built where it differs or adds.**
 Reviewed by the system architect on 14 December 2026, and changed for what the review found. The
 owner decided the open points the same day ([Decisions of the owner](#decisions-of-the-owner)).
 Built in four steps ([Build order](#build-order)).
@@ -173,11 +174,12 @@ The runner refuses it once it has started its schedules, so a job never has two 
 database at once; and since in the core only Spring makes a runner, and starts it at once, no code
 there can call it.
 
-What the rule cannot see is a runner made from the class's name, written as a string, rather than
-from the class: by reflection, or as a Spring bean defined by that name. It is a known limit of this
-binding place. The module rule (`ModularityTests`) keeps other modules from naming `tenancy.jobs` in
-their code, but a string can name it from anywhere in the core, so review of every change is the
-defence, as for what the rule of the places that bind cannot see ([tenancy.md](tenancy.md#carrying-the-tenant-inside-the-core)).
+What the rule cannot see is a runner made from a class or package name written as a string, rather
+than from the class: by reflection, as a Spring bean defined by that name, or by a Spring scan of the
+package `sa.nitasi.core.tenancy.jobs` given as a string. It is a known limit of this binding
+place. The module rule (`ModularityTests`) keeps other modules from naming `tenancy.jobs` in their
+code, but a string can name it from anywhere in the core, so review of every change is the defence,
+as for what the rule of the places that bind cannot see ([tenancy.md](tenancy.md#carrying-the-tenant-inside-the-core)).
 
 The list of jobs is `TenantJobs`, empty until the relay (step 4), and `TenantJobsRuleTest` names
 any class in the core that implements `TenantJob` and is not listed, proven on planted jobs written
@@ -210,17 +212,30 @@ Inside the transaction that the runner opened, with the tenant bound:
    leaves the tenant for the next round. Writers are not held up: they only insert new rows.
 3. Check that every row belongs to the bound tenant. The policy already ensures it; the check makes
    a broken policy stop the relay instead of publishing.
-4. Send them to Kafka in waves (see [Order](#order)). After each wave, mark the events that Kafka
+4. If clearing is due, clear old published events, whether events are waiting or not (see
+   [Marking and clearing](#marking-and-clearing)). It comes before anything is sent, so that a
+   clearing that fails rolls back no mark of an event that Kafka has confirmed.
+5. Send them to Kafka in waves (see [Order](#order)). After each wave, mark the events that Kafka
    confirmed: `update outbox_event set published_at = now() where tenant_id = :tenant and id in
    (:confirmed)`. Marking as it goes also keeps the transaction from sitting idle while Kafka is
-   slow. No wave starts after 20 seconds; what is left waits for the next turn.
-5. If nothing was waiting and clearing is due, clear old published events (see
-   [Marking and clearing](#marking-and-clearing)).
+   slow. No wave starts after 20 seconds; what is left waits for the next turn. A wave has a limit
+   of its own: none of its sends starts after the send timeout (10 seconds) from its first, its
+   answers are waited for two seconds more, and if some went unanswered the cluster is asked, for at
+   most seven ([When Kafka is down](#when-kafka-is-down)). The rest of a wave that runs out of time
+   waits for the next turn.
 6. The runner commits. If the commit fails, the events stay unpublished and are sent again: a
    duplicate, never a loss.
 
 If the batch was full and every event was confirmed, the turn tells the runner that the tenant has
 more to do.
+
+So a turn holds its events' rows locked for about 47 seconds at most while Kafka is slow: the last
+wave starts by 20 seconds, and takes about 27 at most, as a send that starts just before the
+wave's limit can still wait the whole send timeout to learn where its topic is or for room in the
+producer, and the cluster may then be asked for seven. That is still under the 60 seconds that
+the transaction may sit idle, since each wave ends with a statement. The locks hold up nobody who
+writes an event, as writers only insert; they hold up a migration that changes the table (known
+limit 10).
 
 ## Topic, key and what an event looks like in Kafka
 
@@ -294,19 +309,38 @@ order, and let a consumer skip duplicates by record instead of keeping every eve
 
 ## When Kafka is down
 
-- **Unavailable means the cluster does not answer.** A send that Kafka does not confirm within 10
-  seconds makes the relay ask the cluster itself. If the cluster does not answer either, Kafka is
-  unavailable: the tenant's turn marks what was confirmed and nothing else, and ends its
-  database's round, so that the other tenants of that database send nothing. That database then
-  waits twice as long as before its next round, at most a minute; each database finds Kafka back
-  for itself. The relay logs once when Kafka becomes unavailable and once when it is back.
+- **A send that goes unanswered** within 10 seconds makes the relay ask the cluster itself for its
+  topics, for at most five seconds. If the topic is not there, only that kind is refused
+  ([below](#when-kafka-refuses-an-event)). If Kafka confirmed other events of the same wave, Kafka is
+  there and the one it did not take met trouble of its own partition: its record is held back for a
+  minute, as for an event Kafka refuses, and the turn goes on. Otherwise Kafka is unavailable,
+  whether the cluster answers or not: the tenant's turn marks what was confirmed and nothing else,
+  and ends its database's round, so that the other tenants of that database send nothing. That
+  database then waits twice as long as before its next round, at most a minute; each database finds
+  Kafka back for itself. The relay logs once when Kafka becomes unavailable and once when it is
+  back.
+- **A send that fails as it is handed over, in a way that counts as Kafka unavailable, stops its
+  wave,** as one does that waited the whole send timeout to learn where its topic is: the events
+  after it are not sent, since each would wait as long, and they wait for the next turn. An event
+  refused on the spot, such as one too large, does not stop the wave.
+- **A broken producer is made again.** A producer that breaks, for instance when the broker no
+  longer knows its sequence of sends, is replaced by a new one for the next wave. Only the one that
+  broke is replaced, and it is closed with time for the sends of other rounds still in flight on it
+  to end. Their failure, which comes from the old producer, does not mark the new one.
 - **The core keeps working.** Modules keep writing events, which wait in each tenant's outbox. Nothing
-  is lost. Readiness and liveness leave the relay out: patients are served while events wait. The
-  health details show the relay's state (`eventRelay`), and it is down while Kafka is.
+  is lost. Readiness and liveness leave the relay out: patients are served while events wait.
+- **Health.** The relay's health, `eventRelay`, is down while Kafka is unavailable, and up again once
+  Kafka confirms an event or, in a round with nothing to send, the cluster answers; such a round
+  asks at most every 10 seconds from each copy of the core. The overall health on the management
+  port (`/actuator/health`) counts it, so it shows down too; readiness and liveness do not. Spring
+  Boot shows a health's details only where the endpoint is set to show them, and the core does not
+  set it: the details below are there for P1-34, which decides who may read them.
 - **The core starts without Kafka,** and the relay connects when Kafka is there. A core that needed
   Kafka to start would stop serving patients because of an event log.
 - **What waits grows.** By estimate, an outbox row is about one kilobyte, so a hospital that writes
-  100,000 events a day holds about 100 MB more for each day Kafka is down. To be measured (P1-28).
+  100,000 events a day holds about 100 MB more for each day Kafka is down, on top of the 700 MB of
+  the week's published events that it keeps ([Marking and clearing](#marking-and-clearing)). To be
+  measured (P1-28).
 
 ## When Kafka refuses an event
 
@@ -319,11 +353,17 @@ What remains is handled so that it holds back as little as it must:
 - **A kind whose topic does not exist,** or that the core may not write. When a send of an event
   fails and the cluster answers that the topic is not there, the kind is refused: its events wait,
   and for the next minute every turn leaves that kind out of its read, so other kinds go on. Then it
-  is tried again, so the events go once the platform has made the topic. Logged once for each copy.
-- **One event that Kafka refuses for itself.** Its record is held: its later events wait behind it,
-  and for the next minute that tenant's turns leave the record out of their read, so it cannot fill
-  the batch and hold back the tenant's other records. Then it is tried again. Logged once for each
-  event, naming the event and its record, never its payload.
+  is tried again, so the events go once the platform has made the topic. Logged by each copy at most
+  once an hour.
+- **One event that Kafka refuses for itself,** or that Kafka does not take while it takes the others
+  of its wave. Its record is held: its later events wait behind it, and for the next minute that
+  tenant's turns leave the record out of their read, so it cannot fill the batch and hold back the
+  tenant's other records. Then it is tried again. Logged when it is first refused, and again once a
+  day while it still is, naming the event and its record, never its payload.
+- **One partition that takes no writes,** met in a wave where Kafka confirmed nothing, such as a wave
+  of one event, cannot be told from Kafka down: the turn ends its database's round and that
+  database backs off. The order of tenants in a round changes each round, so the others still get
+  turns, but fewer while it lasts (known limit 3).
 - **Health shows it.** The relay's health details give the age of the oldest unpublished event it
   has seen, the number of records held and the kinds refused, naming no tenant. P1-34 alerts on
   them. An operator acts; a dead-letter topic is not built.
@@ -344,10 +384,21 @@ with it, and the other databases' schedules go on, so only its own tenants wait.
 
 - **Marked** with the database's time in `published_at`, in the same transaction, only for events
   that Kafka confirmed, after each wave.
-- **Cleared** by the relay: events published more than 7 days ago are deleted, at most once an hour
-  for each tenant from each copy of the core, a thousand at a time, in a turn that found nothing
-  waiting. They are kept that long so that an event can be looked at, or sent again by hand, after
-  a consumer or Kafka lost it. Sending again by hand is not built.
+- **Cleared** by the relay: events published more than 7 days ago are deleted, a thousand at a time,
+  at the start of a turn, before it sends, whether events are waiting or not; a busy tenant always has
+  something waiting. A turn that deleted fewer than a thousand leaves the tenant alone for an hour
+  from that copy of the core; one that deleted a full thousand leaves more for the next turn, a
+  second or less later. A clearing that fails, such as one that meets the statement limit, fails its
+  turn before anything is sent, and that copy does not try it again for an hour, so the tenant's
+  events go in the next turn. They are kept that long so that an event can be looked at, or sent
+  again by hand, after a consumer or Kafka lost it. Sending again by hand is not built.
+- **What clearing keeps up with.** A hospital that writes 100,000 events a day keeps about 700,000
+  published events, about 700 MB by the estimate above, and has some 4,000 to delete each hour.
+  One turn's delete of a thousand rows, found by the primary key, takes tens of milliseconds by
+  estimate. When many become due at once, such as the 700,000 events that a week's outage of Kafka
+  held back, a week after they went, a turn a second clears them in about twelve minutes. Before
+  this, clearing at most a thousand an hour, a busy tenant's outbox would have grown without end.
+  To be measured (P1-28).
 - **Rights** (tenant migration V7): the core's role may change `published_at` and nothing else of
   an event, and may delete events. It still cannot change an event's payload, type or record
   (`TablePatternIT`, `EndToEndIsolationIT`). Row-level security keeps both to the bound tenant.
@@ -400,6 +451,61 @@ Each time two copies meet on one tenant, PostgreSQL logs the refused lock as an 
 statement. A small table with one row for each tenant, taken with `skip locked`, would avoid that
 line in the log; it is not worth a table now.
 
+A copy that left a held record out of its read, while another copy did not, can work the same
+tenant at the same time as that copy, on other records: the `nowait` lock then keeps each record to
+one copy at a time, which is what the order needs.
+
+## The relay, as built (step 4)
+
+- **Where.** The module `events` (`sa.nitasi.core.events`), with nothing public yet. In
+  `events.relay`: `OutboxRelay`, the job, listed in `TenantJobs`; `InOrder`, the waves;
+  `KafkaEventLog` with `Topics`, the only code that names Kafka; `EventSettings`; and the health
+  indicator `eventRelay`.
+- **The turn** is [One tenant's turn](#one-tenants-turn), with the marking done after each wave.
+  `hasMore` gives a tenant whose full batch was all confirmed another turn at once, and `endsRound`
+  ends a database's round when a turn finds Kafka unavailable. After a database's round the relay
+  pauses that database one second, none while a tenant still has more, or twice the last pause, from
+  a second up to a minute, while Kafka is unavailable.
+- **Kafka unavailable or refusing.** When sends go unanswered, `KafkaEventLog` asks the cluster for
+  its topics (Kafka's admin client, one more object of the same library). An event whose kind has
+  no topic comes back refused for its kind; an event not sent because one before it went unanswered,
+  or because its wave ran out of time, waits for the next turn; an event that went unanswered while
+  others of its wave were confirmed comes back refused for its record. A refused kind is left out of
+  every tenant's reads for a minute, and a refused record out of its tenant's reads. A kind is
+  logged at most once an hour, and a refused event once a day, naming the event or the kind, never
+  a payload. The log remembers which producer broke and replaces that one only.
+- **Health.** After Kafka was unavailable, a round of a database with nothing to send asks the
+  cluster whether it answers, at most every 10 seconds from each copy, and the health is up again
+  when it does.
+- **What it keeps between turns,** for every tenant in one object: the kinds refused, and for each
+  tenant the records held, since when its oldest waiting event waits, and when its outbox was last
+  cleared; and when each refused event was last logged, forgotten after a day. IDs, kinds and times
+  only. The rounds of different databases call it at once, so all of it is in concurrent maps,
+  atomic counters and volatile fields, and the line that says Kafka is down or back is written by
+  one thread at a time.
+- **Settings.** `NITASI_KAFKA_BOOTSTRAP` (no default) and `NITASI_KAFKA_SECURITY_PROTOCOL`
+  (`SSL` by default) in `application.yaml`; the local profile and `-Plocal` give `localhost:9092`
+  and `PLAINTEXT`. Kafka's client logs at `warn`, and its connection warnings, which repeat each
+  second while Kafka is down, only at `error`.
+- **Tests.** Without a database: `InOrderTest`, `TopicsTest`, `EventSettingsTest` (the least time
+  kept matches the trigger of V7), and `KafkaEventLogTest`, which gives `KafkaEventLog` Kafka's own
+  `MockProducer` and a stand-in for the cluster's list of topics: how each failure is read, asking
+  the cluster, a wave stopped by an unanswered send or by its time limit, the record held when
+  others of its wave went, a broken producer replaced once and only that one, closing while sends
+  are pending with a stand-in producer that fails them from its own thread as Kafka's does, and the
+  producer's settings. `OutboxRelayIT` over a scratch cell with a stand-in for Kafka (`StandInLog`),
+  the clearing of a busy outbox, clearing before the turn sends, and the health after an outage
+  included; `OutboxRelayInTheApplicationIT` through the running core and the local Kafka.
+- **Not tested.** Against a real Kafka, only the way that works: an outage, a partition without a
+  leader, a topic that does not exist (the local Kafka makes one when it is first used), a producer
+  that breaks, and asking a real cluster for its topics are shown with `MockProducer` and stand-ins
+  only, so how Kafka's client really fails in each case rests on its documentation. `SSL` is not
+  tried: the local Kafka and the pipeline use `PLAINTEXT`. The limits of a turn's transaction (30
+  seconds a statement, 60 idle) are set and not shown to end a turn. The health is read from its
+  indicator, not through the endpoint. Stopping the core while sends are pending is shown only with
+  the stand-in producer, not with Kafka's own client, and a clearing that fails is not made to fail
+  in a test. How long clearing and a backlog take is an estimate.
+
 ## Settings
 
 | Setting | From | Default |
@@ -446,7 +552,7 @@ The numbers are estimates, to be measured (P1-28).
 
 | Part | How far it scales | Cost to replace |
 | --- | --- | --- |
-| Kafka's own client library, `kafka-clients` 4.4 (new dependency; the version Spring Boot 4.2 manages, the same as the local Kafka). It brings three compression libraries with native code (zstd-jni, lz4-java, snappy-java), which the relay does not use | One producer for each copy of the core, shared by all threads. A producer sends hundreds of thousands of small events a second; the relay needs far less | Low: it is named in one class of the relay. Any Kafka-protocol log with an idempotent producer works with it unchanged. Another kind of log means a new class of a few hundred lines |
+| Kafka's own client library, `kafka-clients` 4.4 (new dependency; the version Spring Boot 4.2 manages, the same as the local Kafka). It brings three compression libraries with native code (zstd-jni, lz4-java, snappy-java), which the relay does not use; lz4-java and snappy-java are raised to versions without known vulnerabilities in `core/build.gradle.kts` until kafka-clients brings them | One producer for each copy of the core, shared by all threads. A producer sends hundreds of thousands of small events a second; the relay needs far less | Low: it is named in one class of the relay. Any Kafka-protocol log with an idempotent producer works with it unchanged. Another kind of log means a new class of a few hundred lines |
 | Polling each tenant's outbox | Each copy reads each active tenant's outbox once a second when it is idle: five or six exchanges with the database (clearing the connection, the tenant, the limits, the read, the commit, the pool's check), about a millisecond of its time. 300 clinics and 3 copies make about 900 small transactions a second, most of them on the one server of the shared database. Beyond that, the copy that commits an event can wake the relay for its tenant at once and the others poll less often | Low: the runner and the relay are two classes |
 | Draining a backlog | A tenant with more to do gets turns for half a second at a time: about 1,000 events a second for each database by estimate | |
 | The runner | Databases side by side, one connection each; hundreds of databases for each copy. Each schedule reads the whole latest reading of the catalogue before each round, so the cost of those readings grows with databases times tenants: microseconds at hundreds of tenants, far below a round's transactions. A reading grouped by database once, when the catalogue is read, would replace it if it ever counts | Low: one class |
@@ -477,7 +583,13 @@ The numbers are estimates, to be measured (P1-28).
    each record (P1-08) would remove this.
 2. **Duplicates.** Each consumer must skip events it has handled.
 3. **An event that Kafka refuses** holds back the later events of its record, and a missing topic
-   holds back its kind, until an operator acts. Other records and kinds go on.
+   holds back its kind, until an operator acts. Other records and kinds go on. A partition that
+   takes no writes is told apart from Kafka down only when Kafka confirms other events of the same
+   wave; when it confirms none, as in a wave of one event, the turn takes Kafka for down, and that
+   database's tenants get fewer turns, a round a minute at the least, until the partition takes
+   writes again. If Kafka goes down in the middle of a wave, after confirming some of it, the rest
+   is held back for a minute as refused rather than taken for Kafka down: it waits a minute longer,
+   and the next turn finds Kafka down.
 4. **Polling.** The cost grows with the number of tenants, not with the number of events.
 5. **One role for every module.** Any module's code could mark an event of its own tenant that was
    not sent. The database refuses to delete an unpublished event or to change a mark; review keeps
@@ -493,6 +605,14 @@ The numbers are estimates, to be measured (P1-28).
 9. **Events can outlive their rows.** After a failover that loses the last moments of a database, or
    a restore to an earlier point, Kafka may hold events whose changes the database no longer has.
    The plans for failover and restore (P6-03, P1-33) must allow for it.
+10. **A migration of the outbox waits behind a slow turn.** A turn holds its events' rows for about
+    47 seconds at most while Kafka is slow ([One tenant's turn](#one-tenants-turn)). A migration that
+    changes `outbox_event` takes a lock that waits for that turn to end, and while it waits every
+    module's insert of an event waits behind it, so writing an event can take that long. The
+    migration step sets no `lock_timeout`; a migration that changes the outbox sets one for itself
+    (`set local lock_timeout = '5s'`) and is run again if it gives up.
+11. **The health's details are hidden.** Spring Boot does not show them until the endpoint is set to,
+    and the core does not set it yet; only the status shows. P1-34 decides who may read them.
 
 ## Tests that prove it
 
@@ -501,6 +621,8 @@ The numbers are estimates, to be measured (P1-28).
 | Each declared job's work runs once for each active tenant, with its own tenant bound, in a transaction; a tenant that is not active is not run; a failure stays with its tenant; a database that is down or stops answering delays only its own rounds; a busy tenant gets more turns; stopping waits a bounded time | `TenantJobRunnerTest`, with no database; `TenantJobRunnerIT`, over a scratch cell |
 | Only listed jobs exist, and only the listed places bind a tenant | `TenantJobsRuleTest`, `TenantBindingRuleTest` |
 | Waves: the next event of a record only after the one before is confirmed; a refused event holds back its record only; Kafka unavailable stops the turn and keeps what was confirmed | `InOrderTest`, with no database |
+| How Kafka's answers are read: Kafka down, a kind or an event refused, a missing topic, a record held when others of its wave went; a wave's time limit; a broken producer replaced once, and only that one; closing while sends are pending waits for nothing for ever; the producer's settings | `KafkaEventLogTest`, with Kafka's `MockProducer` and no network |
+| A busy outbox is cleared in the turns that send, before they send, a thousand at a time until none is due; nothing unpublished is cleared; the health is up again after an outage on a quiet night; a refused event is logged once a day | `OutboxRelayIT` |
 | A duplicate is possible and a loss is not: a commit that fails after Kafka confirmed sends again; Kafka down marks nothing and the events go once it is back; a refused event or a missing topic holds back its record or kind and nothing else; the relay reads by ID, not by when the transaction started | `OutboxRelayIT`, over a scratch cell with a stand-in for Kafka that fails on demand |
 | Two copies of the relay on one tenant publish each record in order | `OutboxRelayIT` |
 | One clinic's events never reach another's: through the running core and a real Kafka, each event carries its own tenant, and each tenant's events are published from its own database | `OutboxRelayInTheApplicationIT`, `@WithTwoTenants` |

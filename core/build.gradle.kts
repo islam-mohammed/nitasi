@@ -42,6 +42,16 @@ dependencyManagement {
     imports {
         mavenBom("org.springframework.modulith:spring-modulith-bom:2.2.0")
     }
+    dependencies {
+        // kafka-clients 4.4.0 brings snappy-java 1.1.10.7 and lz4-java 1.11.2 (at.yawk.lz4, the
+        // maintained copy of org.lz4), which have known vulnerabilities: GHSA-gwq9-9ffj-mvrv,
+        // GHSA-q233-g92q-qxp6 and GHSA-xqrx-qh46-34m7 in snappy-java, fixed in 1.1.10.9;
+        // GHSA-mcr4-qmvw-px4g, GHSA-gm45-99xc-r7wv and GHSA-343h-94h5-c4wr in lz4-java, fixed in
+        // 1.11.4 (osv.dev). The relay compresses nothing, but both are on the class path, and the
+        // dependency and image scans refuse them. Remove these once kafka-clients brings the fixed ones.
+        dependency("org.xerial.snappy:snappy-java:1.1.10.9")
+        dependency("at.yawk.lz4:lz4-java:1.11.4")
+    }
 }
 
 dependencies {
@@ -54,6 +64,10 @@ dependencies {
     // Flyway alone, without Spring Boot's starter: the running core must never migrate at start.
     // Migrations run in a separate step as the owner role (`migrate`, see sa.nitasi.migrate).
     implementation("org.flywaydb:flyway-core")
+    // Kafka's own client: the producer of the outbox relay (sa.nitasi.core.events.relay,
+    // docs/events.md). Spring Boot sets its version, the same as the local Kafka's. Spring's
+    // wrapper (spring-kafka) is not needed for a producer.
+    implementation("org.apache.kafka:kafka-clients")
     implementation("org.springframework.modulith:spring-modulith-api")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
 
@@ -122,6 +136,10 @@ val localDatabases: Map<String, String> = run {
         "NITASI_TENANT_ORIGIN" to "http://{host}:8080",
         // Stands in for the secrets store, which keeps each tenant's application key.
         "NITASI_SIGN_IN_KEYS_DIR" to generated.resolve("sign-in-keys").path,
+        // The local Kafka (compose.yaml), where the outbox relay publishes (docs/events.md). In the
+        // dev container it is reached by name.
+        "NITASI_KAFKA_BOOTSTRAP" to (System.getenv("NITASI_KAFKA_BOOTSTRAP") ?: "localhost:9092"),
+        "NITASI_KAFKA_SECURITY_PROTOCOL" to "PLAINTEXT",
         "NITASI_TEST_ADMIN_DB_URL" to "jdbc:postgresql://$host:5432/nitasi",
         "NITASI_TEST_ADMIN_DB_USER" to "nitasi",
         "NITASI_TEST_ADMIN_DB_PASSWORD" to password,

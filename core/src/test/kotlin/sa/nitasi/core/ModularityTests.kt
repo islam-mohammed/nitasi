@@ -26,6 +26,7 @@ class ModularityTests {
         val expected = listOf(
             "tenancy",
             "organisation",
+            "events",
             "patients",
             "scheduling",
             "clinical",
