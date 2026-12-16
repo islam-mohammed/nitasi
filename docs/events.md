@@ -47,11 +47,12 @@ event normally reaches Kafka within about a second.
 
 1. The relay is a new module, `events` (`sa.nitasi.core.events`), with the relay itself inside it
    in `events.relay`.
-2. A runner in the `tenancy` module runs the jobs that modules declare. For each round of a job it
-   takes the tenants that the catalogue lists as active and runs the job's work once for each, in
-   a transaction of its own with that tenant bound. It is the place `SCHEDULED_JOB_RUNNER` that
-   the design already names ([tenancy.md](tenancy.md#carrying-the-tenant-inside-the-core)). No
-   module can ask it to run anything; a build rule lists every job. The relay is the first job.
+2. A runner in the `tenancy` module runs the jobs that modules declare. On a schedule of its own for
+   each tenant database, it takes the tenants that the catalogue lists as active there and runs the
+   job's work once for each, in a transaction of its own with that tenant bound. It is the place
+   `SCHEDULED_JOB_RUNNER` that the design already names
+   ([tenancy.md](tenancy.md#carrying-the-tenant-inside-the-core)). No module can ask it to run
+   anything; a build rule lists every job. The relay is the first job.
 3. In each tenant's turn the relay locks that tenant's oldest unpublished events, up to 100, sends
    them to Kafka in waves, marks each event as published once Kafka has confirmed it, and the
    runner commits. Kafka is never asked to hold an event that the database has not committed, and
@@ -96,44 +97,94 @@ reviewed place, and no later job adds another; each later job adds a line to the
 ### The runner, as designed
 
 - **Jobs are declared, never called.** A module declares a job as a Spring bean that implements
-  `TenantJob`. The runner finds the jobs when the core starts and runs each on a thread of its
-  own. There is no way for module code to ask the runner for a round, so no request and no other
-  thread can use it to reach other tenants. A build rule (`TenantJobsRuleTest`) names every class
-  in the core that implements `TenantJob` and is not in the list of jobs (`TenantJobs`), which
-  gives each with its reason, as `TenantBindingPlaces` lists the places that bind.
-- **Tenants come from the catalogue,** from the core's latest reading, and only those listed as
-  active. A job names no tenant and cannot choose one.
+  `TenantJob`. The runner finds the jobs when the core starts and runs them. There is no way for
+  module code to ask the runner for a round, so no request and no other thread can use it to reach
+  other tenants. A build rule (`TenantJobsRuleTest`) names every class in the core that implements
+  `TenantJob` and is not in the list of jobs (`TenantJobs`), which gives each with its reason, as
+  `TenantBindingPlaces` lists the places that bind.
+- **A schedule of its own for each database.** For each job, the runner keeps one schedule for each
+  tenant database that has active tenants, and starts one for a database that gets its first. A
+  round takes the active tenants of one database; after each round the job says how long that
+  database pauses before its next, never less than 20 ms. A database that is slow, or stops
+  answering, delays its own rounds and nobody else's.
+- **Tenants come from the catalogue,** from the core's latest reading, read again for each round,
+  and only those listed as active. A job names no tenant and cannot choose one.
 - **One transaction for each turn,** with the tenant bound for that transaction only. The binding
-  ends with the transaction, whether the work returns or fails.
-- **What a job is told.** Before each round, with no tenant bound, the job may prepare
-  (`beforeRound`). After it, the job is told what happened for each tenant and says how long to
-  pause before the next round (`afterRound`). Inside a turn it reads the tenant with
-  `CurrentTenant`, as module code of a request does.
-- **Databases side by side, tenants of one database one after another.** Each database gets a
-  virtual thread of its own for each round, so a job holds at most one connection to each
-  database from each copy of the core, out of the ten that the routing allows. The tenants of a
-  database are taken in a new random order each round, so that two copies of the core rarely start
-  on the same tenant.
+  ends with the transaction, whether the work returns or fails. Each turn runs on a thread started
+  for it, so nothing a turn leaves in a thread-local, such as a logging context, reaches the next
+  tenant's turn.
+- **What a job is told.** Before each round of a database, with no tenant bound, the job may prepare
+  (`beforeRound`). After a turn it is asked whether the tenant has more to do (`hasMore`), and
+  whether the turn met something that the rest of the round would meet too, such as Kafka not
+  answering (`endsRound`). After the round it is told what happened in each turn and says how long
+  to pause (`afterRound`). Inside a turn it reads the tenant with `CurrentTenant`, as module code of
+  a request does. Rounds of different databases run side by side, so a job is called from several
+  threads at once.
+- **Every copy of the core runs every job, for every tenant, at the same time.** A job must keep two
+  copies from doing the same work twice where that matters; the relay does it with row locks.
+- **Tenants of one database one after another,** so a job holds at most one connection to each
+  database from each copy of the core, out of the ten that the routing allows. They are taken in a
+  new random order each round, so that two copies of the core rarely start on the same tenant.
 - **A busy tenant gets more turns.** When a job says that a tenant has more to do, the runner gives
   it another turn, a new transaction each time, for up to half a second, then goes on to the next
   tenant of that database. A tenant with a backlog drains without the job polling every other
   tenant each time.
-- **One database's trouble stays there.** A tenant whose database is not served is skipped for
-  that round, and so are the rest of that database's tenants when it cannot be reached, so that
-  each does not wait for the connection to time out. A database that is still at work from an
-  earlier round is left out of the next one, so a database that stops answering holds up its own
-  tenants and nobody else's. A round waits at most 30 seconds for its databases, and then the job
-  is told what has ended; a database still at work finishes in the background.
-- **A failure stays with its tenant.** An exception in one tenant's turn rolls back that turn's
-  transaction only. The job is told, and does its own logging, because it knows what is expected.
-- **Stopping.** When the core stops, the runner starts no more turns and waits up to 10 seconds for
-  the turns under way, inside the platform's 30 seconds of grace. Spring stops it before the
-  routing closes its pools and before the relay's producer is closed. A turn cut short commits
+- **A database that cannot be reached** leaves the rest of its tenants for that round, so that each
+  does not wait for the connection to time out. A turn that ends the round (`endsRound`) leaves the
+  rest of that database's tenants for its next round.
+- **A failure stays with its tenant.** Whatever one tenant's turn throws, an error included, rolls
+  back that turn's transaction only; the job is told, and does its own logging, because it knows
+  what is expected. Whatever a job throws before or after a round, or when asked about a turn, is
+  logged and the rounds go on: a job whose rounds had stopped would never run again.
+- **Stopping.** When the core stops, the runner starts no more rounds or turns and waits up to 10
+  seconds for the turns under way, inside the platform's 30 seconds of grace. Spring stops it before
+  the routing closes its pools and before the relay's producer is closed. A turn cut short commits
   nothing it had not marked, and those events are sent again by the next copy: duplicates, by
   design, never a loss.
 
 The build rule (`TenantBindingRuleTest`) then lists the runner as the third place in the core, with
 its reason. The relay itself never uses `TenantBinder`.
+
+**As built (step 2).** A job implements `TenantJob` (`sa.nitasi.core.tenancy`): `forTenant` is the
+turn; `hasMore` asks for another turn and `endsRound` ends the round; `beforeRound` and
+`afterRound` come before and after each round of a database, and `afterRound` returns that
+database's pause. What each turn ended as is a `TenantTurn`: done, not served, failed or skipped.
+The runner is `TenantJobRunner` in `tenancy.jobs`, listed in `TenantBindingPlaces` as
+`SCHEDULED_JOB_RUNNER`. It finds the jobs among the core's beans when it starts, and none is
+required. For each job a watcher looks at the catalogue once a second and starts a schedule, a
+virtual thread, for each database with active tenants that has none; a schedule ends when its
+database has no active tenant left.
+
+The tenants of every round come from the catalogue that the core reads, and a build rule in
+`TenantJobRunnerTest`, which reads the compiled core, holds each way round it:
+
+- outside the tests, no class but `JobsConfiguration` names the runner's class at all: no other
+  code makes a runner, by its constructor, a factory or a lambda, or hands the class to Spring to
+  make one (`registerBean`, `createBean`); `JobsConfiguration` makes it from the routing's own
+  catalogue, and no code names `JobsConfiguration` itself, so none calls its bean method, makes it,
+  or brings it into a Spring context of its own (`@Import`) for a second runner: Spring finds it by
+  scanning; the runner is final, so no subclass can take its place, and its catalogue is a private,
+  final field;
+- a round reads its database's active tenants from that catalogue itself, and no method that code
+  outside the runner may call takes a tenant or a collection of anything.
+
+The tests run a round of each database by hand (`roundOfEachDatabase`), with a runner of their own.
+The runner refuses it once it has started its schedules, so a job never has two rounds of one
+database at once; and since in the core only Spring makes a runner, and starts it at once, no code
+there can call it.
+
+What the rule cannot see is a runner made from the class's name, written as a string, rather than
+from the class: by reflection, or as a Spring bean defined by that name. It is a known limit of this
+binding place. The module rule (`ModularityTests`) keeps other modules from naming `tenancy.jobs` in
+their code, but a string can name it from anywhere in the core, so review of every change is the
+defence, as for what the rule of the places that bind cannot see ([tenancy.md](tenancy.md#carrying-the-tenant-inside-the-core)).
+
+The list of jobs is `TenantJobs`, empty until the relay (step 4), and `TenantJobsRuleTest` names
+any class in the core that implements `TenantJob` and is not listed, proven on planted jobs written
+as a class, an object, an object inside a function and a subclass. `TenantJobRunnerTest` shows the
+rules of the runner without a database, the schedules included; `TenantJobRunnerIT` shows a turn's
+binding, transaction and rows over a scratch cell, a database that cannot be reached, and one that
+stops answering while the others go on.
 
 ## One tenant's turn
 
@@ -245,10 +296,10 @@ order, and let a consumer skip duplicates by record instead of keeping every eve
 
 - **Unavailable means the cluster does not answer.** A send that Kafka does not confirm within 10
   seconds makes the relay ask the cluster itself. If the cluster does not answer either, Kafka is
-  unavailable: the tenant's turn marks what was confirmed and nothing else, and every other turn
-  of that round sends nothing. The relay then waits before its next round, 1 second at first,
-  doubling to at most one minute. It logs once when Kafka becomes unavailable and once when it is
-  back.
+  unavailable: the tenant's turn marks what was confirmed and nothing else, and ends its
+  database's round, so that the other tenants of that database send nothing. That database then
+  waits twice as long as before its next round, at most a minute; each database finds Kafka back
+  for itself. The relay logs once when Kafka becomes unavailable and once when it is back.
 - **The core keeps working.** Modules keep writing events, which wait in each tenant's outbox. Nothing
   is lost. Readiness and liveness leave the relay out: patients are served while events wait. The
   health details show the relay's state (`eventRelay`), and it is down while Kafka is.
@@ -286,8 +337,8 @@ it is served again.
 A database server that stops answering in the middle of a turn is different: the statement limit is
 kept by the server, so a silent server cancels nothing, and the tenant databases' connections have
 no limit of their own on the network ([known limit 12 of tenancy.md](tenancy.md#known-limits)).
-The turn then waits until the network gives up, minutes or longer. The runner leaves that database
-out of the rounds meanwhile, so only its own tenants wait.
+The turn then waits until the network gives up, minutes or longer. That database's schedule waits
+with it, and the other databases' schedules go on, so only its own tenants wait.
 
 ## Marking and clearing
 
@@ -398,7 +449,7 @@ The numbers are estimates, to be measured (P1-28).
 | Kafka's own client library, `kafka-clients` 4.4 (new dependency; the version Spring Boot 4.2 manages, the same as the local Kafka). It brings three compression libraries with native code (zstd-jni, lz4-java, snappy-java), which the relay does not use | One producer for each copy of the core, shared by all threads. A producer sends hundreds of thousands of small events a second; the relay needs far less | Low: it is named in one class of the relay. Any Kafka-protocol log with an idempotent producer works with it unchanged. Another kind of log means a new class of a few hundred lines |
 | Polling each tenant's outbox | Each copy reads each active tenant's outbox once a second when it is idle: five or six exchanges with the database (clearing the connection, the tenant, the limits, the read, the commit, the pool's check), about a millisecond of its time. 300 clinics and 3 copies make about 900 small transactions a second, most of them on the one server of the shared database. Beyond that, the copy that commits an event can wake the relay for its tenant at once and the others poll less often | Low: the runner and the relay are two classes |
 | Draining a backlog | A tenant with more to do gets turns for half a second at a time: about 1,000 events a second for each database by estimate | |
-| The runner | Databases side by side, one connection each; hundreds of databases for each copy | Low: one class |
+| The runner | Databases side by side, one connection each; hundreds of databases for each copy. Each schedule reads the whole latest reading of the catalogue before each round, so the cost of those readings grows with databases times tenants: microseconds at hundreds of tenants, far below a round's transactions. A reading grouped by database once, when the catalogue is read, would replace it if it ever counts | Low: one class |
 
 ## Alternatives considered
 
@@ -447,7 +498,7 @@ The numbers are estimates, to be measured (P1-28).
 
 | What | Test |
 | --- | --- |
-| Each declared job's work runs once for each active tenant, with its own tenant bound, in a transaction; a tenant that is not active is not run; a failure stays with its tenant; a database that is down or stops answering holds up only its own tenants; a busy tenant gets more turns; stopping waits a bounded time | `EachTenantIT`, over a scratch cell |
+| Each declared job's work runs once for each active tenant, with its own tenant bound, in a transaction; a tenant that is not active is not run; a failure stays with its tenant; a database that is down or stops answering delays only its own rounds; a busy tenant gets more turns; stopping waits a bounded time | `TenantJobRunnerTest`, with no database; `TenantJobRunnerIT`, over a scratch cell |
 | Only listed jobs exist, and only the listed places bind a tenant | `TenantJobsRuleTest`, `TenantBindingRuleTest` |
 | Waves: the next event of a record only after the one before is confirmed; a refused event holds back its record only; Kafka unavailable stops the turn and keeps what was confirmed | `InOrderTest`, with no database |
 | A duplicate is possible and a loss is not: a commit that fails after Kafka confirmed sends again; Kafka down marks nothing and the events go once it is back; a refused event or a missing topic holds back its record or kind and nothing else; the relay reads by ID, not by when the transaction started | `OutboxRelayIT`, over a scratch cell with a stand-in for Kafka that fails on demand |
@@ -485,7 +536,7 @@ decisions stands on its own. So P1-07 is built in four pull requests:
 | Step | What it delivers |
 | --- | --- |
 | 1 | This design, and the matching lines in [tenancy.md](tenancy.md) and [architecture.md](architecture.md) |
-| 2 | The runner of declared jobs in `tenancy`, its place in `TenantBindingPlaces`, and the list of jobs with its build rule (`EachTenantIT`, `TenantJobsRuleTest`) |
+| 2 | The runner of declared jobs in `tenancy`, its place in `TenantBindingPlaces`, and the list of jobs with its build rule (`TenantJobRunnerTest`, `TenantJobRunnerIT`, `TenantJobsRuleTest`) |
 | 3 | Tenant migration V7: the rights, the index, the checks on what is written, and the trigger, with the changes to `TablePatternIT` and `EndToEndIsolationIT` |
 | 4 | The `events` module and the relay, the Kafka client, and the relay's tests. Kafka must first be in the pipeline's core job, the release manager's change |
 

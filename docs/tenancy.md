@@ -211,8 +211,13 @@ to that customer's audit log.
   the same place, a web request after sign-in: `TenantSignedOutSessions` binds the tenant of a
   sealed session, at an address of that same tenant, for one transaction at sign-out and at the
   session's re-check, which run before `TenantFromAddress` binds anything (sign-in.md, "Signing out
-  while the instance cannot be reached"; agreed by the owner on 12 December 2026). Planted classes prove
-  the rule names each way Kotlin can write a binding.
+  while the instance cannot be reached"; agreed by the owner on 12 December 2026). Planted classes
+  prove the rule names each way Kotlin can write a binding. The third place is the runner of
+  scheduled jobs, `TenantJobRunner` (P1-07 step 2, [events.md](events.md#the-runner-as-designed);
+  agreed by the owner on 14 December 2026): it runs each declared job once for each tenant that the
+  catalogue lists as active, each turn in a transaction of its own with that tenant bound, and offers
+  module code no way to ask for a round. A second build rule (`TenantJobsRuleTest`) names every class
+  that implements `TenantJob` and is not in the list of jobs, `TenantJobs`.
 - **What the build rule cannot see:** reflection, and a listed place that passes the binder on
   to other code through a function of its own. Both are left to review.
 - There is no query across tenants. Work for all tenants is a loop over tenants.
