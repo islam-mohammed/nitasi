@@ -352,10 +352,18 @@ with it, and the other databases' schedules go on, so only its own tenants wait.
   an event, and may delete events. It still cannot change an event's payload, type or record
   (`TablePatternIT`, `EndToEndIsolationIT`). Row-level security keeps both to the bound tenant.
 - **Guards in the database** (the same migration): a trigger refuses to delete an event that is not
-  published, and to change `published_at` once it is set. So no code of the core can lose an event
-  by deleting it, or hide one that was sent by marking it again. The trigger's function runs as the
-  caller, under the policy, like any statement. The structure rules allow it: they refuse a
-  function that runs as its owner, and look in the text of a function only for a tenant's ID.
+  published, or one published less than an hour ago; to mark an event at any time but the moment of
+  marking; and to change `published_at` once it is set. The core may write an event's tenant, kind,
+  record, type and payload, and not its mark, ID or time, which the database gives it. So no code
+  of the core can lose an event by deleting it, by marking and deleting it in one go, by marking it
+  as published long ago so that the relay clears it unsent, or by writing it as sent already; nor
+  hide one that was sent by marking it again. The trigger's function runs as the caller, under the
+  policy, like any statement. The structure rules allow it: they refuse a function that runs as its
+  owner, and look in the text of a function only for a tenant's ID.
+- **What the guards do not stop.** Code of the core can still mark an unsent event of its own tenant
+  at the moment of marking; it is then never sent (known limit 5). The owner role, which only the
+  migration step holds, can still empty the table (`truncate`) or switch the trigger off, as it owns
+  them; review of each migration is the defence there.
 - **Indexes** (the same migration): an index on `(tenant_id, id)` of the unpublished events, which
   the relay reads, in place of the one on `occurred_at` that V1 made and that nothing uses. Clearing
   narrows by the primary key: an ID made at a moment is the lowest ID of that moment, so "made
@@ -364,6 +372,22 @@ with it, and the other databases' schedules go on, so only its own tenants wait.
 
 The core's role is one role for every module, so any module's code could still mark an event of its
 own tenant that was not sent; only the relay does, and review is the defence (known limit 5).
+
+**As built (step 3).** Tenant migration V7 (`V7__outbox_relay_rights_and_guards.sql`) holds all of
+this: the index `outbox_event_unpublished` in place of V1's, the checks
+`outbox_event_kind_is_a_name` and `outbox_event_payload_at_most_512_kib`, the right to change
+`published_at` and to delete, the right to insert narrowed to five columns, and the trigger
+`outbox_event_keeps_what_was_sent`, whose function no role may call by itself. The trigger refuses
+with `restrict_violation`, when a row is deleted or its mark changed, for the owner role as for the
+core. `TablePatternIT` shows each right and each refusal, and that the relay's read uses the index
+under the policy; `EndToEndIsolationIT` tries marking and deleting another tenant's events from
+every address. Four tests that wrote events of a made-up kind in lower case now write `Synthetic`,
+and one that wrote an event with an ID of its own does it as the owner role.
+
+V7 validates its checks while it holds the table locked, and builds its index in one go, which is
+harmless before there is a customer. A later migration of the outbox, on a table with years of
+events, adds a check as `not valid` and validates it apart, and builds an index `concurrently`, in a
+migration of its own that Flyway runs outside a transaction.
 
 ## Several copies of the core
 
