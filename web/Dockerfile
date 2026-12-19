@@ -10,7 +10,7 @@ COPY . .
 RUN npm run build
 
 # Alpine's own nginx package, because its security fixes arrive before new nginx images do.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk upgrade --no-cache && apk add --no-cache nginx
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY --from=build /work/dist/ /usr/share/nginx/html/
