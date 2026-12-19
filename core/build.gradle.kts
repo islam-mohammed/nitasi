@@ -50,7 +50,7 @@ dependencyManagement {
         // 1.11.4 (osv.dev). The relay compresses nothing, but both are on the class path, and the
         // dependency and image scans refuse them. Remove these once kafka-clients brings the fixed ones.
         dependency("org.xerial.snappy:snappy-java:1.1.10.9")
-        dependency("at.yawk.lz4:lz4-java:1.11.4")
+        dependency("at.yawk.lz4:lz4-java:1.16.0")
     }
 }
 
