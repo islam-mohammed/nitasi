@@ -1,7 +1,7 @@
 plugins {
     kotlin("jvm") version "2.4.21"
     kotlin("plugin.spring") version "2.4.21"
-    id("org.springframework.boot") version "4.2.0"
+    id("org.springframework.boot") version "4.2.1"
     id("io.spring.dependency-management") version "1.1.7"
     // Writes the list of every dependency (SBOM) that the security pipeline scans.
     id("org.cyclonedx.bom") version "3.6.1"
@@ -50,7 +50,7 @@ dependencyManagement {
         // 1.11.4 (osv.dev). The relay compresses nothing, but both are on the class path, and the
         // dependency and image scans refuse them. Remove these once kafka-clients brings the fixed ones.
         dependency("org.xerial.snappy:snappy-java:1.1.10.9")
-        dependency("at.yawk.lz4:lz4-java:1.11.4")
+        dependency("at.yawk.lz4:lz4-java:1.16.0")
     }
 }
 
